@@ -1,0 +1,21 @@
+{
+  "name": "pitchit-diligence-hotline",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Adversarial Pitch & Idea Diligence Hotline powered by Speko Voice AI",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm --workspace=server run dev\" \"npm --workspace=web run dev\"",
+    "build": "npm --workspace=server run build && npm --workspace=web run build",
+    "start": "npm --workspace=server run start",
+    "setup:agent": "npm --workspace=server run setup:agent",
+    "typecheck": "npm --workspace=server run typecheck && npm --workspace=web run typecheck",
+    "test": "npm --workspace=server run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

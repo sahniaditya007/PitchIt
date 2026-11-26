@@ -1,0 +1,453 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Webhook } from 'standardwebhooks';
+
+const tmpDb = path.join(
+  os.tmpdir(),
+  `pitchit-test-${crypto.randomUUID()}.db`,
+);
+const TEST_SECRET = 'whsec_dGVzdF9zZWNyZXRfZm9yX3BpdGNoaXRfd2ViaG9va3M=';
+
+process.env.NODE_ENV = 'test';
+process.env.DATABASE_PATH = tmpDb;
+process.env.SPEKO_WEBHOOK_SECRET = TEST_SECRET;
+process.env.SPEKO_TOOL_SECRET = TEST_SECRET;
+process.env.ALLOW_UNSIGNED_WEBHOOKS = 'false';
+
+const { createApp } = await import('../src/index.js');
+
+let server: ReturnType<ReturnType<typeof createApp>['listen']>;
+let baseUrl = '';
+
+function signPayload(bodyStr: string) {
+  const wh = new Webhook(TEST_SECRET);
+  const msgId = `msg_${crypto.randomUUID()}`;
+  const timestamp = new Date();
+  const sig = wh.sign(msgId, timestamp, bodyStr);
+  return {
+    'webhook-id': msgId,
+    'webhook-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+    'webhook-signature': sig,
+  };
+}
+
+before(async () => {
+  const app = createApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+      }
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const suffix of ['', '-wal', '-shm']) {
+    const p = `${tmpDb}${suffix}`;
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        // ignore Windows file-lock on test exit
+      }
+    }
+  }
+});
+
+describe('PitchIt API, Tools & Speko Webhook Suite', () => {
+  it('returns config with all 5 personas and seeded demo sessions', async () => {
+    const cfgRes = await fetch(`${baseUrl}/api/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfg = (await cfgRes.json()) as { personas: Array<{ id: string }> };
+    assert.equal(cfg.personas.length, 5);
+
+    const listRes = await fetch(`${baseUrl}/api/sessions`);
+    assert.equal(listRes.status, 200);
+    const list = (await listRes.json()) as { sessions: unknown[] };
+    assert.ok(list.sessions.length >= 3);
+  });
+
+  it('rejects unsigned requests on Standard Webhooks endpoints', async () => {
+    const res = await fetch(`${baseUrl}/api/tools/match-funding`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: { idea_summary: 'Test' } }),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  it('executes signed research_competitors_and_market tool within 4000ms budget', async () => {
+    const body = JSON.stringify({
+      tool: 'research_competitors_and_market',
+      session_id: 'speko_sess_test_1',
+      tool_call_id: 'tc_1',
+      args: {
+        idea_summary: 'Bilingual AI receptionist for independent dental clinics',
+        industry: 'dental healthcare SaaS',
+        target_customer: 'independent dental practices in Texas',
+        differentiation_claim: '10-minute OpenDental sync and Spanglish code-switching',
+      },
+    });
+
+    const start = Date.now();
+    const res = await fetch(`${baseUrl}/api/tools/research-competitors`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...signPayload(body),
+      },
+      body,
+    });
+    const elapsedMs = Date.now() - start;
+
+    assert.equal(res.status, 200);
+    assert.ok(elapsedMs < 3800, `Tool took too long: ${elapsedMs}ms`);
+    const data = (await res.json()) as {
+      competitors: unknown[];
+      spoken_summary: string;
+    };
+    assert.ok(data.competitors.length >= 2);
+    assert.ok(data.spoken_summary.length > 10);
+  });
+
+  it('executes signed match_accelerators_and_angels tool with concrete programs & angel archetypes', async () => {
+    const body = JSON.stringify({
+      tool: 'match_accelerators_and_angels',
+      session_id: 'speko_sess_test_1',
+      tool_call_id: 'tc_2',
+      args: {
+        idea_summary: 'Autonomous freight-damage claims recovery for 3PL warehouses',
+        stage: 'early_revenue',
+        domain: 'logistics supply chain b2b saas',
+        geography: 'US',
+        traction: '$42k recovered across 3 pilot warehouses',
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/api/tools/match-funding`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...signPayload(body),
+      },
+      body,
+    });
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      accelerators: Array<{ name: string; fitScore: number }>;
+      angel_profiles: Array<{ archetype: string }>;
+      spoken_coaching_snippet: string;
+    };
+    assert.ok(data.accelerators.length >= 2);
+    assert.ok(data.angel_profiles.length >= 1);
+    assert.ok(data.spoken_coaching_snippet.length > 20);
+  });
+
+  it('handles full inbound call lifecycle: prepare -> call.pre_call -> call.status -> call.report -> memo', async () => {
+    // 1. Prepare inbound phone session from web UI
+    const prepRes = await fetch(`${baseUrl}/api/sessions/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        personaId: 'unit_economics_hawk',
+        ideaBrief: 'Automated freight damage claims for mid-market 3PLs at 22% contingency.',
+        callerPhone: '+14155550111',
+      }),
+    });
+    assert.equal(prepRes.status, 201);
+    const prepData = (await prepRes.json()) as {
+      session: { id: string; sessionCode: string };
+    };
+
+    // 2. Speko fires call.pre_call when caller dials in
+    const preCallBody = JSON.stringify({
+      type: 'call.pre_call',
+      call_id: 'speko_call_e2e_1',
+      session_id: 'speko_call_e2e_1',
+      direction: 'inbound',
+      from: '+14155550111',
+      to: '+14155550199',
+      metadata: {},
+    });
+    const preRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(preCallBody) },
+      body: preCallBody,
+    });
+    assert.equal(preRes.status, 200);
+    const preJson = (await preRes.json()) as {
+      systemPrompt: string;
+      voice: string;
+      metadata: { pitchitSessionId: string };
+    };
+    assert.equal(preJson.metadata.pitchitSessionId, prepData.session.id);
+    assert.ok(preJson.systemPrompt.includes('Automated freight damage claims'));
+
+    // 3. Speko fires call.status = active
+    const statusBody = JSON.stringify({
+      type: 'call.status',
+      call_id: 'speko_call_e2e_1',
+      session_id: 'speko_call_e2e_1',
+      status: 'active',
+      sequence: 1,
+    });
+    const statusRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(statusBody) },
+      body: statusBody,
+    });
+    assert.equal(statusRes.status, 200);
+
+    // 4. Speko fires call.report after hangup
+    const reportBody = JSON.stringify({
+      type: 'call.report',
+      call_id: 'speko_call_e2e_1',
+      session_id: 'speko_call_e2e_1',
+      sequence: 2,
+      duration_seconds: 185,
+      outcome: 'follow_up_interview',
+      summary: 'Strong 3PL wedge with $42k pilot recovery; must confirm gross margin.',
+      recording_url: 'https://storage.example.com/rec_e2e_1.mp3',
+      custom_data: {
+        startup_name: 'DockProof AI',
+        verdict: 'Term Sheet / Accept',
+        target_customer: 'Regional 3PL warehouses',
+      },
+      transcript: {
+        entries: [
+          { id: '1', source: 'agent', text: 'What do you charge and what is your COGS?' },
+          { id: '2', source: 'user', text: '22% contingency, $42k recovered across 3 paying pilots.' },
+        ],
+      },
+    });
+    const reportRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(reportBody) },
+      body: reportBody,
+    });
+    assert.equal(reportRes.status, 200);
+
+    // 5. Verify memo is generated and persisted
+    const getRes = await fetch(`${baseUrl}/api/sessions/${prepData.session.id}`);
+    assert.equal(getRes.status, 200);
+    const { session } = (await getRes.json()) as {
+      session: {
+        status: string;
+        recordingUrl: string;
+        memo: { startupName: string; verdict: string; convictionScore: number };
+      };
+    };
+    assert.equal(session.status, 'completed');
+    assert.equal(session.recordingUrl, 'https://storage.example.com/rec_e2e_1.mp3');
+    assert.equal(session.memo.startupName, 'DockProof AI');
+    assert.equal(session.memo.verdict, 'Term Sheet / Accept');
+    assert.ok(session.memo.convictionScore >= 50);
+  });
+
+  it('validates E.164 phone number format on outbound dial', async () => {
+    const res = await fetch(`${baseUrl}/api/sessions/outbound`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: '555-1234',
+        personaId: 'operator_angel',
+      }),
+    });
+    assert.equal(res.status, 400);
+  });
+
+  it('routes STT -> LLM (+tools) -> TTS via Speko Router with Idempotency-Key, all-or-nothing routing, and Request/Attempt ID tracing', async () => {
+    const http = await import('node:http');
+    const capturedRequests: Array<{
+      path: string;
+      idempotencyKey: string | undefined;
+      auth: string | undefined;
+      contentType: string | undefined;
+      bodyText: string;
+    }> = [];
+
+    const mockRouter = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        capturedRequests.push({
+          path: req.url ?? '',
+          idempotencyKey: req.headers['idempotency-key'] as string | undefined,
+          auth: req.headers['authorization'],
+          contentType: req.headers['content-type'],
+          bodyText,
+        });
+
+        if (req.url === '/v1/models') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Speko-Request-ID': 'req_edge_models_1',
+          });
+          res.end(JSON.stringify({ models: [{ id: 'deepgram:nova-3' }] }));
+          return;
+        }
+
+        if (req.url === '/v1/stt/transcriptions') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Speko-Request-ID': 'rreq_stt_101',
+            'Speko-Attempt-ID': 'ratt_stt_201',
+            'Speko-Provider': 'deepgram',
+            'Speko-Model': 'nova-3',
+            'Speko-Region': 'us-east-1',
+          });
+          res.end(
+            JSON.stringify({
+              text: 'We build autonomous freight claims recovery for 3PLs.',
+              route: { provider: 'deepgram', model: 'nova-3', attempt_id: 'ratt_stt_201' },
+              usage: { duration_ms: 2500 },
+            }),
+          );
+          return;
+        }
+
+        if (req.url === '/v1/llm/responses') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Speko-Request-ID': 'rreq_llm_102',
+            'Speko-Attempt-ID': 'ratt_llm_202',
+            'Speko-Provider': 'openai',
+            'Speko-Model': 'gpt-5.2',
+          });
+          res.end(
+            JSON.stringify({
+              id: 'resp_rreq_llm_102',
+              route: { provider: 'openai', model: 'gpt-5.2', attempt_id: 'ratt_llm_202' },
+              output: [
+                {
+                  type: 'message',
+                  role: 'assistant',
+                  content: [{ type: 'text', text: 'What is your gross margin after manual claim QA?' }],
+                },
+              ],
+              stop_reason: 'stop',
+            }),
+          );
+          return;
+        }
+
+        if (req.url === '/v1/tts/speech') {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Speko-Request-ID': 'rreq_tts_103',
+            'Speko-Attempt-ID': 'ratt_tts_203',
+            'Speko-Provider': 'cartesia',
+            'Speko-Model': 'sonic-3',
+            'Speko-Usage-Characters': '48',
+          });
+          res.end(Buffer.alloc(160, 1));
+          return;
+        }
+
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => mockRouter.listen(0, '127.0.0.1', resolve));
+    const addr = mockRouter.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const { config } = await import('../src/config.js');
+    const prevKey = config.spekoApiKey;
+    const prevRouterUrl = config.spekoRouterUrl;
+    config.spekoApiKey = 'sk_live_mock_router_key';
+    config.spekoRouterUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Verify GET /api/router/models
+      const modelsRes = await fetch(`${baseUrl}/api/router/models`);
+      assert.equal(modelsRes.status, 200);
+
+      // Start Router voice session
+      const startRes = await fetch(`${baseUrl}/api/sessions/router-start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personaId: 'unit_economics_hawk',
+          ideaBrief: 'Freight damage claims recovery',
+          objective: 'latency',
+        }),
+      });
+      assert.equal(startRes.status, 201);
+      const startData = (await startRes.json()) as {
+        session: { id: string };
+        audioWavBase64: string;
+        traces: Array<{ requestId: string; attemptId: string }>;
+      };
+      assert.ok(startData.audioWavBase64.length > 10);
+      assert.equal(startData.traces[0]?.requestId, 'rreq_tts_103');
+      assert.equal(startData.traces[0]?.attemptId, 'ratt_tts_203');
+
+      // Send WAV audio turn -> triggers STT -> LLM -> TTS
+      const fakeWav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(44, 0)]);
+      const turnRes = await fetch(`${baseUrl}/api/sessions/${startData.session.id}/voice-turn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioWavBase64: fakeWav.toString('base64'),
+          objective: 'latency',
+        }),
+      });
+      assert.equal(turnRes.status, 200);
+      const turnData = (await turnRes.json()) as {
+        userText: string;
+        agentText: string;
+        audioWavBase64: string;
+        session: { routerTraces: Array<{ operation: string; requestId: string; attemptId: string }> };
+      };
+
+      assert.equal(turnData.userText, 'We build autonomous freight claims recovery for 3PLs.');
+      assert.equal(turnData.agentText, 'What is your gross margin after manual claim QA?');
+      // Opening TTS + turn STT + turn LLM + turn TTS = 4 traced calls
+      assert.equal(turnData.session.routerTraces.length, 4);
+
+      // Verify every POST carried Idempotency-Key & Authorization Bearer, and STT multipart order
+      const posts = capturedRequests.filter((r) => r.path !== '/v1/models');
+      assert.ok(posts.length >= 4);
+      for (const p of posts) {
+        assert.ok(p.idempotencyKey && p.idempotencyKey.length > 8, `Missing Idempotency-Key on ${p.path}`);
+        assert.equal(p.auth, 'Bearer sk_live_mock_router_key');
+      }
+
+      const sttReq = capturedRequests.find((r) => r.path === '/v1/stt/transcriptions')!;
+      const reqPartIdx = sttReq.bodyText.indexOf('name="request"');
+      const audioPartIdx = sttReq.bodyText.indexOf('name="audio"');
+      assert.ok(reqPartIdx !== -1 && audioPartIdx !== -1 && reqPartIdx < audioPartIdx);
+
+      // Verify all-or-nothing routing object (never partial explicit mode)
+      const { buildRoutingObject } = await import('../src/services/spekoRouter.js');
+      assert.throws(() =>
+        buildRoutingObject({ mode: 'explicit', provider: 'openai', model: '' }),
+      );
+      const autoObj = buildRoutingObject({
+        mode: 'auto',
+        objective: 'latency',
+        allowProviders: ['deepgram', 'cartesia'],
+      });
+      assert.deepEqual(autoObj, {
+        mode: 'auto',
+        objective: 'latency',
+        allow_providers: ['deepgram', 'cartesia'],
+      });
+    } finally {
+      config.spekoApiKey = prevKey;
+      config.spekoRouterUrl = prevRouterUrl;
+      await new Promise<void>((resolve) => mockRouter.close(() => resolve()));
+    }
+  });
+});
