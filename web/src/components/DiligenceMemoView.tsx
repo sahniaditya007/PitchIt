@@ -11,6 +11,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { DiligenceSession, PersonaSummary } from '../types';
+import { formatChannelLabel } from '../utils/formatters';
 import { ShareableScorecard } from './ShareableScorecard';
 
 interface Props {
@@ -54,7 +55,7 @@ export function DiligenceMemoView({ session, persona }: Props) {
             <span>Investment Committee Rationale</span>
           </h3>
           <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-[#8a8f98]">
-            <span>Channel: {session.channel}</span>
+            <span>{formatChannelLabel(session.channel)}</span>
             {session.durationSeconds !== null && (
               <span className="tabular-nums">
                 Duration: {session.durationSeconds}s
@@ -378,51 +379,6 @@ export function DiligenceMemoView({ session, persona }: Props) {
                 </div>
               );
             })}
-          </div>
-        </section>
-      )}
-
-      {/* 06 · Speko Router Request/Attempt Invoice Audit Trail */}
-      {session.routerTraces && session.routerTraces.length > 0 && (
-        <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
-          <div className="mb-4 flex items-center justify-between border-b border-[#23252a] pb-3">
-            <h3 className="text-[14px] font-[510] text-white">
-              Speko Router Audit &amp; Invoice Trace
-            </h3>
-            <span className="font-mono text-[12px] tabular-nums text-[#8a8f98]">
-              {session.routerTraces.length} calls
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left font-mono text-[12px]">
-              <thead className="border-b border-[#23252a] text-[#8a8f98]">
-                <tr>
-                  <th className="py-2 pr-4 font-normal">Op</th>
-                  <th className="py-2 pr-4 font-normal">Provider / Model</th>
-                  <th className="py-2 pr-4 font-normal">Speko-Request-ID</th>
-                  <th className="py-2 font-normal">Speko-Attempt-ID</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#23252a] text-[#d0d6e0]">
-                {session.routerTraces.map((tr) => (
-                  <tr key={tr.id}>
-                    <td className="py-2.5 pr-4 uppercase text-[#5ce1f0]">
-                      {tr.operation}
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      {tr.provider ?? 'auto'}{' '}
-                      {tr.model ? `· ${tr.model}` : ''}
-                    </td>
-                    <td className="py-2.5 pr-4 text-[#8a8f98]">
-                      {tr.requestId ?? '—'}
-                    </td>
-                    <td className="py-2.5 text-[#8a8f98]">
-                      {tr.attemptId ?? '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         </section>
       )}

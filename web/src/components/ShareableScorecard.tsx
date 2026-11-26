@@ -174,7 +174,7 @@ export function ShareableScorecard({ memo, persona, sessionCode }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-4">
         <div className="flex items-center gap-2 text-[12px] font-[510] text-[#8a8f98]">
           <Share2 className="h-3.5 w-3.5 text-[#d0d6e0]" />
-          <span>Investment Committee Verdict</span>
+          <span>PitchIt Investment Committee Verdict</span>
           <span className="font-mono text-[#d0d6e0]">#{sessionCode}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">

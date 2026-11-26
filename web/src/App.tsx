@@ -19,6 +19,11 @@ import {
 import { DiligenceMemoView } from './components/DiligenceMemoView';
 import { LiveCallConsole } from './components/LiveCallConsole';
 import { PersonaSelector } from './components/PersonaSelector';
+import {
+  formatChannelLabel,
+  formatHotlineNumber,
+  toTelHref,
+} from './utils/formatters';
 import type {
   AppConfigResponse,
   DiligenceSession,
@@ -166,7 +171,7 @@ export function App() {
       setErrorBanner(
         err instanceof Error
           ? err.message
-          : 'Unable to start Speko Router session',
+          : 'Unable to start instant voice session',
       );
     } finally {
       setBusyAction(null);
@@ -381,30 +386,54 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-3">
-            <a
-              href={activeSession ? undefined : '#launchpad'}
-              onClick={
-                activeSession
-                  ? (e) => {
-                      e.preventDefault();
-                      setActiveSession(null);
-                      setBrowserCreds(null);
-                    }
-                  : undefined
-              }
-              className="inline-flex h-8 items-center gap-2 rounded-full bg-white px-3.5 text-[12px] font-[510] text-[#08090a] transition-colors hover:bg-[#d0d6e0]"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  appConfig?.spekoConfigured ? 'bg-[#27a644]' : 'bg-[#6366f1]'
-                }`}
-              />
-              {appConfig === null
-                ? 'Connecting'
-                : appConfig.spekoConfigured
-                  ? 'Speko Gateway Live'
-                  : 'Demo Mode'}
-            </a>
+            {appConfig?.hotlinePhoneNumber ? (
+              <div className="inline-flex h-8 items-center rounded-full bg-white pl-3.5 pr-1.5 text-[12px] font-[510] text-[#08090a]">
+                <a
+                  href={toTelHref(appConfig.hotlinePhoneNumber)}
+                  title="Call PitchIt Hotline"
+                  className="inline-flex items-center gap-2 transition-opacity hover:opacity-80"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
+                  <span className="font-mono tabular-nums">
+                    {formatHotlineNumber(appConfig.hotlinePhoneNumber)}
+                  </span>
+                </a>
+                <button
+                  type="button"
+                  onClick={copyHotline}
+                  aria-label="Copy hotline number"
+                  title={copiedPhone ? 'Copied!' : 'Copy hotline number'}
+                  className="ml-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-[#08090a]/70 transition-colors hover:bg-[#08090a]/10 hover:text-[#08090a]"
+                >
+                  {copiedPhone ? (
+                    <Check className="h-3 w-3 text-[#27a644]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
+            ) : (
+              <a
+                href={activeSession ? undefined : '#launchpad'}
+                onClick={
+                  activeSession
+                    ? (e) => {
+                        e.preventDefault();
+                        setActiveSession(null);
+                        setBrowserCreds(null);
+                      }
+                    : undefined
+                }
+                className="inline-flex h-8 items-center gap-2 rounded-full bg-white px-3.5 text-[12px] font-[510] text-[#08090a] transition-colors hover:bg-[#d0d6e0]"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    appConfig === null ? 'bg-[#8a8f98]' : 'bg-[#27a644]'
+                  }`}
+                />
+                {appConfig === null ? 'Connecting...' : 'Start Pitch'}
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -486,7 +515,7 @@ export function App() {
 
               <p className="max-w-2xl text-[15px] leading-relaxed tracking-[-0.011em] text-[#8a8f98] sm:text-[17px]">
                 Dial straight in cold or brief an investor partner below.
-                Mid-call, Speko searches real-world competitors, matches
+                Mid-call, the partner searches real-world competitors, matches
                 accelerators and angel archetypes, and writes a verdict
                 scorecard when you hang up.
               </p>
@@ -558,10 +587,10 @@ export function App() {
                     {appConfig?.hotlinePhoneNumber ? (
                       <>
                         <a
-                          href={`tel:${appConfig.hotlinePhoneNumber}`}
+                          href={toTelHref(appConfig.hotlinePhoneNumber)}
                           className="font-mono text-[14px] tabular-nums text-white transition-colors hover:text-[#d0d6e0]"
                         >
-                          {appConfig.hotlinePhoneNumber}
+                          {formatHotlineNumber(appConfig.hotlinePhoneNumber)}
                         </a>
                         <button
                           type="button"
@@ -578,7 +607,7 @@ export function App() {
                       </>
                     ) : (
                       <span className="font-mono text-[12px] text-[#8a8f98]">
-                        Set SPEKO_PHONE_NUMBER in .env
+                        Hotline number unavailable
                       </span>
                     )}
                   </div>
@@ -652,8 +681,8 @@ export function App() {
                       >
                         <Radio className="h-3.5 w-3.5 text-[#02b8cc]" />
                         {busyAction === 'router'
-                          ? 'Initializing Speko Router...'
-                          : 'Launch Router Audio Pipeline'}
+                          ? 'Starting Voice Session...'
+                          : 'Start Instant Voice Session'}
                       </button>
                     </div>
 
@@ -971,7 +1000,7 @@ export function App() {
                           </span>
                           <span>
                             {s.memo?.recommendedFundingPath.primaryPath ??
-                              s.channel}
+                              formatChannelLabel(s.channel)}
                           </span>
                         </div>
                       </button>

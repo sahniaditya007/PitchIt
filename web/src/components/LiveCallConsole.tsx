@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { CallStatus, DiligenceSession, PersonaSummary } from '../types';
+import { formatHotlineNumber } from '../utils/formatters';
 import { BrowserWavRecorder } from '../utils/wavRecorder';
 
 interface Props {
@@ -42,6 +43,17 @@ const STATUS_STEPS: Array<{ key: CallStatus; code: string; label: string }> = [
   { key: 'generating_memo', code: '03', label: 'Generating Memo' },
   { key: 'completed', code: '04', label: 'Memo Ready' },
 ];
+
+function formatResearchStepLabel(toolName: string): string {
+  const lower = toolName.toLowerCase();
+  if (lower.includes('competitor') || lower.includes('market')) {
+    return 'Researching market competitors...';
+  }
+  if (lower.includes('accelerator') || lower.includes('angel')) {
+    return 'Matching accelerators & angels...';
+  }
+  return 'Running diligence research...';
+}
 
 export function LiveCallConsole({
   session,
@@ -224,7 +236,7 @@ export function LiveCallConsole({
       playBase64Wav(res.audioWavBase64);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Router voice turn failed',
+        err instanceof Error ? err.message : 'Voice turn failed',
       );
     } finally {
       setSendingRouterTurn(false);
@@ -263,7 +275,7 @@ export function LiveCallConsole({
         onSessionUpdate(res.session);
         playBase64Wav(res.audioWavBase64);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Router turn failed');
+        setErrorMsg(err instanceof Error ? err.message : 'Voice turn failed');
       } finally {
         setSendingRouterTurn(false);
       }
@@ -363,14 +375,30 @@ export function LiveCallConsole({
             </div>
             <p className="mt-0.5 text-[12px] text-[#8a8f98]">
               {session.channel === 'browser'
-                ? `Browser WebRTC · ${rtcStatus} · ${
-                    mode === 'speaking' ? 'Investor speaking' : 'Listening'
+                ? `Live Browser Call · ${
+                    rtcStatus === 'connected'
+                      ? mode === 'speaking'
+                        ? 'Partner speaking'
+                        : 'Listening'
+                      : rtcStatus === 'connecting'
+                        ? 'Connecting...'
+                        : 'Disconnected'
                   }`
                 : session.channel === 'router_voice'
-                  ? 'Speko Router Pipeline (STT → LLM + Tools → TTS)'
+                  ? `Instant Voice Session · ${
+                      sendingRouterTurn
+                        ? 'Partner responding...'
+                        : recordingTurn
+                          ? 'Recording your pitch...'
+                          : 'Ready for your turn'
+                    }`
                   : session.channel === 'phone_outbound'
-                    ? `Outbound PSTN → ${session.callerPhone ?? 'Caller'}`
-                    : `Inbound Hotline · Dial ${hotlinePhoneNumber ?? 'your Speko number'}`}
+                    ? `Outbound Call → ${session.callerPhone ?? 'Your phone'}`
+                    : `Inbound Hotline · Dial ${
+                        hotlinePhoneNumber
+                          ? formatHotlineNumber(hotlinePhoneNumber)
+                          : 'the hotline number'
+                      }`}
             </p>
           </div>
         </div>
@@ -400,7 +428,7 @@ export function LiveCallConsole({
                   <Mic className="h-3.5 w-3.5" />
                 )}
                 {sendingRouterTurn
-                  ? 'Routing STT → LLM → TTS...'
+                  ? 'Partner Responding...'
                   : recordingTurn
                     ? 'Stop & Send Turn'
                     : 'Hold/Click to Speak'}
@@ -512,8 +540,8 @@ export function LiveCallConsole({
           <div className="flex items-center gap-2.5 rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-4 py-3 text-[13px] text-[#f69393]">
             <AlertCircle className="h-4 w-4 shrink-0 text-[#eb5757]" />
             <span>
-              This diligence session ended with a failure state. Inspect any
-              captured transcript or traces below, or start a new session.
+              This diligence session ended unexpectedly. Inspect any captured
+              transcript below, or start a new session.
             </span>
           </div>
         )}
@@ -534,20 +562,18 @@ export function LiveCallConsole({
                 <Phone className="h-4 w-4 text-[#02b8cc]" />
                 Ready for your call — Dial{' '}
                 <span className="font-mono text-white">
-                  {hotlinePhoneNumber ?? 'your Speko hotline number'}
+                  {hotlinePhoneNumber
+                    ? formatHotlineNumber(hotlinePhoneNumber)
+                    : 'the hotline number'}
                 </span>
               </div>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[#8a8f98]">
-                Your persona ({persona?.name}) and brief are queued. When you
+                Your partner ({persona?.name}) and brief are queued. When you
                 call from{' '}
                 <span className="font-mono text-[#d0d6e0]">
                   {session.callerPhone || 'your phone'}
                 </span>
-                , Speko&apos;s{' '}
-                <code className="rounded-[4px] bg-[#08090a] px-1.5 py-0.5 text-[12px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
-                  call.pre_call
-                </code>{' '}
-                webhook loads this brief automatically.
+                , your brief loads automatically as soon as the line connects.
               </p>
             </div>
           )}
@@ -555,7 +581,7 @@ export function LiveCallConsole({
         {session.channel === 'browser' && !browserCredentials && isLive && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[#161718] px-4 py-3 text-[13px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
             <span>
-              Browser WebRTC credentials are bound to the originating tab. Sync
+              Live voice audio is bound to the originating browser tab. Sync
               status or finalize the memo below.
             </span>
             <button
@@ -639,10 +665,10 @@ export function LiveCallConsole({
                           }`}
                         >
                           {isUser
-                            ? 'Founder'
+                            ? 'You'
                             : isSystem
-                              ? 'System'
-                              : persona?.name ?? 'Investor'}
+                              ? 'Update'
+                              : persona?.name ?? 'Investor Partner'}
                         </span>
                         <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
                           #{String(i + 1).padStart(2, '0')}
@@ -691,12 +717,12 @@ export function LiveCallConsole({
             )}
           </div>
 
-          {/* Live Tool Calls + Router Trace IDs */}
+          {/* Live Mid-Call Diligence Research */}
           <div className="flex flex-col rounded-[6px] bg-[#161718] shadow-[inset_0_0_0_1px_#23252a] lg:col-span-4">
             <div className="flex items-center justify-between border-b border-[#23252a] px-4 py-2.5">
               <span className="flex items-center gap-1.5 text-[12px] font-[510] text-[#d0d6e0]">
                 <Wrench className="h-3.5 w-3.5 text-[#02b8cc]" />
-                Live Research Tools
+                Live Diligence Research
               </span>
               <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
                 {session.toolEvents.length}
@@ -705,60 +731,37 @@ export function LiveCallConsole({
 
             <div className="max-h-80 flex-1 space-y-3 overflow-y-auto p-4">
               {session.toolEvents.length === 0 ? (
-                <p className="text-[13px] leading-relaxed text-[#8a8f98]">
-                  Mid-call tools (
-                  <code className="text-[12px] text-[#d0d6e0]">
-                    research_competitors_and_market
-                  </code>{' '}
-                  &amp;{' '}
-                  <code className="text-[12px] text-[#d0d6e0]">
-                    match_accelerators_and_angels
-                  </code>
-                  ) stream here live as the investor cross-checks your pitch.
-                </p>
+                <div className="space-y-3">
+                  <p className="text-[13px] leading-relaxed text-[#8a8f98]">
+                    Live market checks appear here as the partner cross-examines
+                    your pitch.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23252a] bg-[#0f1011] px-2.5 py-1 text-[11px] text-[#8a8f98]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#02b8cc]/60" />
+                      Researching market competitors...
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23252a] bg-[#0f1011] px-2.5 py-1 text-[11px] text-[#8a8f98]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#6366f1]/60" />
+                      Matching accelerators &amp; angels...
+                    </span>
+                  </div>
+                </div>
               ) : (
                 session.toolEvents.map((ev) => (
                   <div
                     key={ev.id}
                     className="border-l border-[#02b8cc]/50 pl-3 py-0.5"
                   >
-                    <span className="inline-block rounded-[4px] border border-[#02b8cc]/40 bg-[#02b8cc]/10 px-1.5 py-0.5 font-mono text-[11px] text-[#5ce1f0]">
-                      {ev.tool}
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#02b8cc]/40 bg-[#02b8cc]/10 px-2.5 py-0.5 text-[11px] font-[510] text-[#5ce1f0]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#02b8cc]" />
+                      {formatResearchStepLabel(ev.tool)}
                     </span>
                     <p className="mt-1.5 text-[12px] leading-relaxed text-[#d0d6e0]">
                       {ev.resultSummary}
                     </p>
                   </div>
                 ))
-              )}
-
-              {session.routerTraces && session.routerTraces.length > 0 && (
-                <div className="border-t border-[#23252a] pt-3">
-                  <div className="mb-2 text-[12px] font-[510] text-[#d0d6e0]">
-                    Router Invoice Trace IDs ({session.routerTraces.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {session.routerTraces.slice(-4).map((tr) => (
-                      <div
-                        key={tr.id}
-                        className="rounded-[6px] bg-[#0f1011] px-2.5 py-2 font-mono text-[11px] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="uppercase text-[#5ce1f0]">
-                            {tr.operation}
-                          </span>
-                          <span className="text-[#d0d6e0]">
-                            {tr.provider ?? 'auto'}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 truncate text-[10px] text-[#8a8f98]">
-                          req={tr.requestId ?? 'n/a'} · att=
-                          {tr.attemptId ?? 'n/a'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
               )}
             </div>
           </div>
