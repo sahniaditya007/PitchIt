@@ -12,6 +12,10 @@ import {
   Radio,
 } from 'lucide-react';
 import { api } from './api';
+import {
+  recordLocalSessionId,
+  resetClientWorkspaceIdentity,
+} from './clientIdentity';
 import { DiligenceMemoView } from './components/DiligenceMemoView';
 import { LiveCallConsole } from './components/LiveCallConsole';
 import { PersonaSelector } from './components/PersonaSelector';
@@ -22,7 +26,11 @@ import type {
   VerdictType,
 } from './types';
 
-type VerdictFilter = 'all' | VerdictType | 'in_progress';
+type VerdictFilter =
+  | 'all'
+  | 'yours'
+  | VerdictType
+  | 'in_progress';
 
 const COUNTRY_CODES = [
   { value: '+91', label: '+91 IN', placeholder: '9876543210' },
@@ -78,6 +86,9 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>('all');
+  const [claimCodeInput, setClaimCodeInput] = useState('');
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [claiming, setClaiming] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoadingInitial(true);
@@ -102,6 +113,9 @@ export function App() {
   }, [loadData]);
 
   const upsertSessionInList = useCallback((updated: DiligenceSession) => {
+    if (!(updated.isDemo || updated.isPublicDemo)) {
+      recordLocalSessionId(updated.id);
+    }
     setActiveSession(updated);
     setSessions((prev) => {
       const idx = prev.findIndex((s) => s.id === updated.id);
@@ -236,6 +250,38 @@ export function App() {
     }
   };
 
+  const handleClaimInboundSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClaimError(null);
+    const code = claimCodeInput.trim().toUpperCase();
+    if (!code) {
+      setClaimError('Enter the 6-character session code from your inbound call.');
+      return;
+    }
+    setClaiming(true);
+    try {
+      const res = await api.claimInboundSession({ sessionCode: code });
+      setClaimCodeInput('');
+      upsertSessionInList(res.session);
+    } catch (err) {
+      setClaimError(
+        err instanceof Error ? err.message : 'Unable to claim session code',
+      );
+    } finally {
+      setClaiming(false);
+    }
+  };
+
+  const handleResetWorkspace = async () => {
+    resetClientWorkspaceIdentity();
+    setActiveSession(null);
+    setBrowserCreds(null);
+    setRouterOpeningAudio(null);
+    setClaimError(null);
+    setErrorBanner(null);
+    await loadData();
+  };
+
   const copyHotline = async () => {
     if (!appConfig?.hotlinePhoneNumber) return;
     await navigator.clipboard.writeText(appConfig.hotlinePhoneNumber);
@@ -250,8 +296,16 @@ export function App() {
 
   const selectedPersonaInfo = personaMap.get(selectedPersona);
 
+  const userSessionsCount = useMemo(
+    () => sessions.filter((s) => !(s.isDemo || s.isPublicDemo)).length,
+    [sessions],
+  );
+
   const filteredSessions = useMemo(() => {
     if (verdictFilter === 'all') return sessions;
+    if (verdictFilter === 'yours') {
+      return sessions.filter((s) => !(s.isDemo || s.isPublicDemo));
+    }
     if (verdictFilter === 'in_progress') {
       return sessions.filter((s) => !s.memo);
     }
@@ -730,48 +784,104 @@ export function App() {
             <section id="archive" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-4">
                 <div>
-                  <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
-                    Diligence Memos &amp; Archive
-                  </h2>
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
+                      Diligence Memos &amp; Archive
+                    </h2>
+                    <span className="rounded-[4px] border border-[#23252a] bg-[#0f1011] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                      {userSessionsCount} private
+                    </span>
+                  </div>
                   <p className="mt-1 text-[13px] text-[#8a8f98]">
-                    Select a session to inspect its scorecard, competitor gaps,
-                    and Speko Router trace table.
+                    Your calls are isolated to this browser workspace. Sample
+                    dossiers are labeled for reference.
                   </p>
                 </div>
 
-                <div
-                  role="tablist"
-                  aria-label="Filter memos by verdict"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  {(
-                    [
-                      { key: 'all', label: 'All' },
-                      { key: 'Term Sheet / Accept', label: 'Term Sheet' },
-                      { key: 'Follow-Up Interview', label: 'Follow-Up' },
-                      { key: 'Hard Pass', label: 'Hard Pass' },
-                    ] as Array<{ key: VerdictFilter; label: string }>
-                  ).map((tab) => {
-                    const active = verdictFilter === tab.key;
-                    return (
-                      <button
-                        key={tab.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setVerdictFilter(tab.key)}
-                        className={`rounded-[6px] px-3 py-1.5 text-[12px] font-[510] transition-colors ${
-                          active
-                            ? 'bg-white text-[#08090a]'
-                            : 'bg-[#0f1011] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a] hover:text-[#d0d6e0]'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="tablist"
+                    aria-label="Filter memos by verdict"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    {(
+                      [
+                        { key: 'all', label: 'All' },
+                        { key: 'yours', label: 'Your Sessions' },
+                        { key: 'Term Sheet / Accept', label: 'Term Sheet' },
+                        { key: 'Follow-Up Interview', label: 'Follow-Up' },
+                        { key: 'Hard Pass', label: 'Hard Pass' },
+                      ] as Array<{ key: VerdictFilter; label: string }>
+                    ).map((tab) => {
+                      const active = verdictFilter === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setVerdictFilter(tab.key)}
+                          className={`rounded-[6px] px-3 py-1.5 text-[12px] font-[510] transition-colors ${
+                            active
+                              ? 'bg-white text-[#08090a]'
+                              : 'bg-[#0f1011] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a] hover:text-[#d0d6e0]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleResetWorkspace}
+                    className="rounded-[6px] border border-[#23252a] bg-transparent px-2.5 py-1.5 text-[12px] text-[#8a8f98] transition-colors hover:border-[#383b3f] hover:text-[#d0d6e0]"
+                  >
+                    Reset Local Workspace
+                  </button>
                 </div>
               </div>
+
+              {/* Claim Cold Inbound Phone Call Bar */}
+              <div className="flex flex-col gap-2 rounded-[12px] bg-[#0f1011] px-4 py-3 shadow-[inset_0_0_0_1px_#23252a] sm:flex-row sm:items-center sm:justify-between">
+                <span className="text-[12px] text-[#8a8f98]">
+                  Dialed the hotline cold without pre-loading? Claim your call
+                  by session code:
+                </span>
+                <form
+                  onSubmit={handleClaimInboundSession}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    id="claim-session-code-input"
+                    type="text"
+                    aria-label="Claim inbound call session code"
+                    value={claimCodeInput}
+                    onChange={(e) => {
+                      setClaimCodeInput(e.target.value.toUpperCase());
+                      if (claimError) setClaimError(null);
+                    }}
+                    placeholder="Session code (e.g. A4F29C)"
+                    className="h-8 w-44 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-2.5 font-mono text-[12px] uppercase text-white placeholder:normal-case placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={claiming}
+                    className="inline-flex h-8 items-center rounded-[6px] border border-[#23252a] bg-[#161718] px-3 text-[12px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white disabled:opacity-60"
+                  >
+                    {claiming ? 'Claiming...' : 'Claim Inbound Call'}
+                  </button>
+                </form>
+              </div>
+              {claimError && (
+                <p
+                  role="alert"
+                  className="rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-3 py-2 text-[12px] text-[#f69393]"
+                >
+                  {claimError}
+                </p>
+              )}
 
               {loadingInitial && sessions.length === 0 ? (
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
@@ -824,11 +934,18 @@ export function App() {
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-[510] ${badgeClass}`}
-                            >
-                              {verdict}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-[510] ${badgeClass}`}
+                              >
+                                {verdict}
+                              </span>
+                              {(s.isDemo || s.isPublicDemo) && (
+                                <span className="rounded-[4px] border border-[#23252a] bg-[#161718] px-1.5 py-0.5 text-[11px] text-[#8a8f98]">
+                                  Sample Dossier
+                                </span>
+                              )}
+                            </div>
                             {score !== undefined && (
                               <span className="font-mono text-[13px] tabular-nums text-white">
                                 {score}

@@ -16,7 +16,11 @@ export function createApp() {
   getDb();
 
   const app = express();
-  app.use(cors());
+  app.use(
+    cors({
+      exposedHeaders: ['X-Client-Id'],
+    }),
+  );
   app.use(
     express.json({
       limit: '2mb',

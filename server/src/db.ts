@@ -97,6 +97,8 @@ export interface DiligenceSession {
   id: string;
   sessionCode: string;
   spekoSessionId: string | null;
+  ownerId: string | null;
+  isDemo: boolean;
   channel: 'phone_inbound' | 'phone_outbound' | 'browser' | 'router_voice' | 'demo';
   personaId: PersonaId;
   ideaBrief: string;
@@ -131,6 +133,8 @@ export function getDb(): DatabaseSync {
       id TEXT PRIMARY KEY,
       session_code TEXT UNIQUE NOT NULL,
       speko_session_id TEXT UNIQUE,
+      owner_id TEXT,
+      is_demo INTEGER NOT NULL DEFAULT 0,
       channel TEXT NOT NULL,
       persona_id TEXT NOT NULL,
       idea_brief TEXT NOT NULL DEFAULT '',
@@ -153,21 +157,36 @@ export function getDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_sessions_code ON sessions(session_code);
     CREATE INDEX IF NOT EXISTS idx_sessions_phone ON sessions(caller_phone);
   `);
-  // Non-destructive migration for existing DB files created before router_traces_json
-  try {
-    db.exec("ALTER TABLE sessions ADD COLUMN router_traces_json TEXT NOT NULL DEFAULT '[]'");
-  } catch {
-    // column already exists
+  // Non-destructive migrations for existing DB files
+  for (const ddl of [
+    "ALTER TABLE sessions ADD COLUMN router_traces_json TEXT NOT NULL DEFAULT '[]'",
+    'ALTER TABLE sessions ADD COLUMN owner_id TEXT',
+    'ALTER TABLE sessions ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0',
+  ]) {
+    try {
+      db.exec(ddl);
+    } catch {
+      // column already exists
+    }
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner_id);
+    UPDATE sessions
+    SET is_demo = 1, owner_id = COALESCE(owner_id, 'demo')
+    WHERE is_public_demo = 1;
+  `);
   seedDemoMemos(db);
   return db;
 }
 
 function rowToSession(row: Record<string, unknown>): DiligenceSession {
+  const isDemo = Boolean(row.is_demo) || Boolean(row.is_public_demo);
   return {
     id: String(row.id),
     sessionCode: String(row.session_code),
     spekoSessionId: row.speko_session_id ? String(row.speko_session_id) : null,
+    ownerId: row.owner_id ? String(row.owner_id) : null,
+    isDemo,
     channel: row.channel as DiligenceSession['channel'],
     personaId: row.persona_id as PersonaId,
     ideaBrief: String(row.idea_brief ?? ''),
@@ -187,7 +206,7 @@ function rowToSession(row: Record<string, unknown>): DiligenceSession {
     memo: row.memo_json
       ? (JSON.parse(String(row.memo_json)) as DiligenceMemo)
       : null,
-    isPublicDemo: Boolean(row.is_public_demo),
+    isPublicDemo: Boolean(row.is_public_demo) || isDemo,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -197,6 +216,8 @@ export function createSessionRecord(input: {
   id: string;
   sessionCode: string;
   spekoSessionId?: string | null;
+  ownerId?: string | null;
+  isDemo?: boolean;
   channel: DiligenceSession['channel'];
   personaId: PersonaId;
   ideaBrief?: string;
@@ -206,24 +227,27 @@ export function createSessionRecord(input: {
 }): DiligenceSession {
   const database = getDb();
   const now = new Date().toISOString();
+  const demoFlag = input.isDemo || input.isPublicDemo ? 1 : 0;
   database
     .prepare(
       `INSERT INTO sessions (
-        id, session_code, speko_session_id, channel, persona_id, idea_brief,
+        id, session_code, speko_session_id, owner_id, is_demo, channel, persona_id, idea_brief,
         caller_phone, status, last_sequence, transcript_json, tool_events_json,
         is_public_demo, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', '[]', ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', '[]', ?, ?, ?)`,
     )
     .run(
       input.id,
       input.sessionCode.toUpperCase(),
       input.spekoSessionId ?? null,
+      input.ownerId ?? (demoFlag ? 'demo' : null),
+      demoFlag,
       input.channel,
       input.personaId,
       input.ideaBrief ?? '',
       input.callerPhone ?? null,
       input.status ?? 'prepared',
-      input.isPublicDemo ? 1 : 0,
+      demoFlag,
       now,
       now,
     );
@@ -271,10 +295,34 @@ export function listRecentSessions(limit = 20): DiligenceSession[] {
   return rows.map(rowToSession);
 }
 
+export function listSessionsForOwner(
+  ownerId: string | null,
+  limit = 25,
+): DiligenceSession[] {
+  if (!ownerId) {
+    const rows = getDb()
+      .prepare(
+        'SELECT * FROM sessions WHERE is_demo = 1 OR is_public_demo = 1 ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(limit) as Record<string, unknown>[];
+    return rows.map(rowToSession);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM sessions
+       WHERE owner_id = ? OR is_demo = 1 OR is_public_demo = 1
+       ORDER BY is_demo ASC, created_at DESC
+       LIMIT ?`,
+    )
+    .all(ownerId, limit) as Record<string, unknown>[];
+  return rows.map(rowToSession);
+}
+
 export function updateSessionRecord(
   id: string,
   patch: Partial<{
     spekoSessionId: string | null;
+    ownerId: string | null;
     channel: DiligenceSession['channel'];
     personaId: PersonaId;
     ideaBrief: string;
@@ -299,6 +347,7 @@ export function updateSessionRecord(
     .prepare(
       `UPDATE sessions SET
         speko_session_id = ?,
+        owner_id = ?,
         channel = ?,
         persona_id = ?,
         idea_brief = ?,
@@ -318,6 +367,7 @@ export function updateSessionRecord(
     )
     .run(
       patch.spekoSessionId !== undefined ? patch.spekoSessionId : current.spekoSessionId,
+      patch.ownerId !== undefined ? patch.ownerId : current.ownerId,
       patch.channel ?? current.channel,
       patch.personaId ?? current.personaId,
       patch.ideaBrief ?? current.ideaBrief,
@@ -684,11 +734,11 @@ function seedDemoMemos(database: DatabaseSync): void {
   const now = new Date().toISOString();
   const stmt = database.prepare(`
     INSERT INTO sessions (
-      id, session_code, speko_session_id, channel, persona_id, idea_brief,
+      id, session_code, speko_session_id, owner_id, is_demo, channel, persona_id, idea_brief,
       caller_phone, status, last_sequence, duration_seconds, recording_url,
       speko_outcome, speko_summary, transcript_json, tool_events_json,
       memo_json, is_public_demo, created_at, updated_at
-    ) VALUES (?, ?, NULL, 'demo', ?, ?, NULL, 'completed', 5, ?, NULL, ?, ?, ?, '[]', ?, 1, ?, ?)
+    ) VALUES (?, ?, NULL, 'demo', 1, 'demo', ?, ?, NULL, 'completed', 5, ?, NULL, ?, ?, ?, '[]', ?, 1, ?, ?)
   `);
 
   for (const d of demos) {

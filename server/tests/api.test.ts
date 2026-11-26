@@ -155,7 +155,10 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
     // 1. Prepare inbound phone session from web UI
     const prepRes = await fetch(`${baseUrl}/api/sessions/prepare`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': 'e2e_client_workspace_1',
+      },
       body: JSON.stringify({
         personaId: 'unit_economics_hawk',
         ideaBrief: 'Automated freight damage claims for mid-market 3PLs at 22% contingency.',
@@ -235,8 +238,10 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
     });
     assert.equal(reportRes.status, 200);
 
-    // 5. Verify memo is generated and persisted
-    const getRes = await fetch(`${baseUrl}/api/sessions/${prepData.session.id}`);
+    // 5. Verify memo is generated and persisted (scoped to owner X-Client-Id)
+    const getRes = await fetch(`${baseUrl}/api/sessions/${prepData.session.id}`, {
+      headers: { 'X-Client-Id': 'e2e_client_workspace_1' },
+    });
     assert.equal(getRes.status, 200);
     const { session } = (await getRes.json()) as {
       session: {
@@ -376,7 +381,10 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
       // Start Router voice session
       const startRes = await fetch(`${baseUrl}/api/sessions/router-start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Id': 'router_test_client_1',
+        },
         body: JSON.stringify({
           personaId: 'unit_economics_hawk',
           ideaBrief: 'Freight damage claims recovery',
@@ -397,7 +405,10 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
       const fakeWav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(44, 0)]);
       const turnRes = await fetch(`${baseUrl}/api/sessions/${startData.session.id}/voice-turn`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Id': 'router_test_client_1',
+        },
         body: JSON.stringify({
           audioWavBase64: fakeWav.toString('base64'),
           objective: 'latency',
@@ -514,5 +525,160 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
     );
     assert.equal(deadProbe.ok, false);
     assert.equal(deadProbe.issue, 'unreachable');
+  });
+
+  it('enforces strict per-user X-Client-Id isolation while allowing signed Speko webhooks and session-code claims', async () => {
+    const clientA = 'client-a-isolation-test';
+    const clientB = 'client-b-isolation-test';
+
+    // 1. User A prepares a private diligence session
+    const prepA = await fetch(`${baseUrl}/api/sessions/prepare`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientA,
+      },
+      body: JSON.stringify({
+        personaId: 'skeptical_seed_vc',
+        ideaBrief: 'Stealth proprietary semiconductor compiler for photonic chips.',
+      }),
+    });
+    assert.equal(prepA.status, 201);
+    const { session: sessionA } = (await prepA.json()) as {
+      session: { id: string; sessionCode: string; spekoSessionId: string | null };
+    };
+
+    // 2. User A sees their session; User B does NOT see User A's session in GET /api/sessions
+    const listARes = await fetch(`${baseUrl}/api/sessions`, {
+      headers: { 'X-Client-Id': clientA },
+    });
+    const listA = (await listARes.json()) as {
+      sessions: Array<{ id: string; isDemo?: boolean }>;
+    };
+    assert.ok(listA.sessions.some((s) => s.id === sessionA.id));
+
+    const listBRes = await fetch(`${baseUrl}/api/sessions`, {
+      headers: { 'X-Client-Id': clientB },
+    });
+    const listB = (await listBRes.json()) as {
+      sessions: Array<{ id: string; isDemo?: boolean }>;
+    };
+    assert.equal(listB.sessions.some((s) => s.id === sessionA.id), false);
+    assert.ok(listB.sessions.every((s) => s.isDemo === true));
+
+    // 3. User B gets 403 Forbidden on User A's single-session GET & mutation endpoints
+    const getB = await fetch(`${baseUrl}/api/sessions/${sessionA.id}`, {
+      headers: { 'X-Client-Id': clientB },
+    });
+    assert.equal(getB.status, 403);
+
+    const syncB = await fetch(`${baseUrl}/api/sessions/${sessionA.id}/sync`, {
+      method: 'POST',
+      headers: { 'X-Client-Id': clientB },
+    });
+    assert.equal(syncB.status, 403);
+
+    const txB = await fetch(`${baseUrl}/api/sessions/${sessionA.id}/client-transcript`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientB,
+      },
+      body: JSON.stringify({ transcript: [{ source: 'user', text: 'hijack' }], finalize: false }),
+    });
+    assert.equal(txB.status, 403);
+
+    const speakB = await fetch(`${baseUrl}/api/sessions/${sessionA.id}/speak`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientB,
+      },
+      body: JSON.stringify({ text: 'hijack' }),
+    });
+    assert.equal(speakB.status, 403);
+
+    // 4. Signed Speko webhook still updates User A's session without X-Client-Id
+    const preBody = JSON.stringify({
+      type: 'call.pre_call',
+      call_id: 'speko_isolation_call_1',
+      session_id: 'speko_isolation_call_1',
+      metadata: { sessionCode: sessionA.sessionCode },
+    });
+    const preRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(preBody) },
+      body: preBody,
+    });
+    assert.equal(preRes.status, 200);
+
+    const reportBody = JSON.stringify({
+      type: 'call.report',
+      call_id: 'speko_isolation_call_1',
+      session_id: 'speko_isolation_call_1',
+      sequence: 2,
+      transcript: { entries: [{ id: '1', source: 'user', text: 'Photonic compiler pitch.' }] },
+    });
+    const repRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(reportBody) },
+      body: reportBody,
+    });
+    assert.equal(repRes.status, 200);
+
+    // User A sees the updated status & memo; User B still gets 403
+    const getA = await fetch(`${baseUrl}/api/sessions/${sessionA.id}`, {
+      headers: { 'X-Client-Id': clientA },
+    });
+    assert.equal(getA.status, 200);
+    const getAJson = (await getA.json()) as { session: { status: string; memo: unknown } };
+    assert.equal(getAJson.session.status, 'completed');
+    assert.ok(getAJson.session.memo);
+
+    // 5. Unprepared cold inbound call is hidden until claimed via sessionCode
+    const coldBody = JSON.stringify({
+      type: 'call.pre_call',
+      call_id: 'speko_cold_unclaimed_1',
+      session_id: 'speko_cold_unclaimed_1',
+      from: '+14155559999',
+      metadata: {},
+    });
+    const coldRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(coldBody) },
+      body: coldBody,
+    });
+    assert.equal(coldRes.status, 200);
+    const coldJson = (await coldRes.json()) as {
+      metadata: { pitchitSessionId: string; sessionCode: string };
+    };
+
+    // Neither A nor B can read the cold call before claiming
+    const coldBeforeClaim = await fetch(
+      `${baseUrl}/api/sessions/${coldJson.metadata.pitchitSessionId}`,
+      { headers: { 'X-Client-Id': clientB } },
+    );
+    assert.equal(coldBeforeClaim.status, 403);
+
+    // User A claims it with sessionCode; User B cannot hijack it afterward
+    const claimA = await fetch(`${baseUrl}/api/sessions/claim`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientA,
+      },
+      body: JSON.stringify({ sessionCode: coldJson.metadata.sessionCode }),
+    });
+    assert.equal(claimA.status, 200);
+
+    const claimB = await fetch(`${baseUrl}/api/sessions/claim`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientB,
+      },
+      body: JSON.stringify({ sessionCode: coldJson.metadata.sessionCode }),
+    });
+    assert.equal(claimB.status, 403);
   });
 });

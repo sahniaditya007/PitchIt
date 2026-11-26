@@ -1,3 +1,4 @@
+import { getClientId, recordLocalSessionId } from './clientIdentity';
 import type {
   AppConfigResponse,
   DiligenceSession,
@@ -6,9 +7,14 @@ import type {
 } from './types';
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const clientId = getClientId();
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Id': clientId,
+      ...(init?.headers ?? {}),
+    },
   });
   const data = (await res.json()) as T & { error?: string };
   if (!res.ok) {
@@ -26,18 +32,39 @@ export const api = {
   getSession: (id: string) =>
     requestJson<{ session: DiligenceSession }>(`/api/sessions/${encodeURIComponent(id)}`),
 
-  preparePhoneSession: (payload: {
+  preparePhoneSession: async (payload: {
     personaId: PersonaId;
     ideaBrief: string;
     callerPhone?: string;
-  }) =>
-    requestJson<{ session: DiligenceSession; hotlinePhoneNumber: string | null }>(
-      '/api/sessions/prepare',
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
+  }) => {
+    const res = await requestJson<{
+      session: DiligenceSession;
+      hotlinePhoneNumber: string | null;
+    }>('/api/sessions/prepare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    recordLocalSessionId(res.session.id);
+    return res;
+  },
 
-  startBrowserSession: (payload: { personaId: PersonaId; ideaBrief: string }) =>
-    requestJson<{
+  claimInboundSession: async (payload: {
+    sessionCode: string;
+    callerLast4?: string;
+  }) => {
+    const res = await requestJson<{ session: DiligenceSession }>(
+      '/api/sessions/claim',
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+    recordLocalSessionId(res.session.id);
+    return res;
+  },
+
+  startBrowserSession: async (payload: {
+    personaId: PersonaId;
+    ideaBrief: string;
+  }) => {
+    const res = await requestJson<{
       session: DiligenceSession;
       credentials: {
         sessionId: string;
@@ -48,20 +75,26 @@ export const api = {
     }>('/api/sessions/browser', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+    recordLocalSessionId(res.session.id);
+    return res;
+  },
 
-  startOutboundCall: (payload: {
+  startOutboundCall: async (payload: {
     to: string;
     personaId: PersonaId;
     ideaBrief: string;
-  }) =>
-    requestJson<{
+  }) => {
+    const res = await requestJson<{
       session: DiligenceSession;
       dial: { sessionId: string; status: string };
     }>('/api/sessions/outbound', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+    recordLocalSessionId(res.session.id);
+    return res;
+  },
 
   saveClientTranscript: (
     id: string,
@@ -82,12 +115,12 @@ export const api = {
       { method: 'POST' },
     ),
 
-  startRouterVoiceSession: (payload: {
+  startRouterVoiceSession: async (payload: {
     personaId: PersonaId;
     ideaBrief: string;
     objective?: 'balanced' | 'quality' | 'latency' | 'cost';
-  }) =>
-    requestJson<{
+  }) => {
+    const res = await requestJson<{
       session: DiligenceSession;
       openingText: string;
       audioWavBase64: string | null;
@@ -95,7 +128,10 @@ export const api = {
     }>('/api/sessions/router-start', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+    recordLocalSessionId(res.session.id);
+    return res;
+  },
 
   sendRouterVoiceTurn: (
     id: string,

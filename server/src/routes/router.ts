@@ -12,6 +12,11 @@ import {
   type TranscriptEntry,
 } from '../db.js';
 import { buildSessionSystemPrompt, getPersona } from '../personas.js';
+import {
+  checkSessionAccess,
+  extractClientId,
+  resolveOrCreateClientId,
+} from '../utils/clientIdentity.js';
 import { researchCompetitorsAndMarket } from '../services/competitorResearch.js';
 import { evaluateFundingAndAccelerators } from '../services/fundingMatcher.js';
 import {
@@ -117,6 +122,7 @@ routerApiRouter.post('/sessions/router-start', async (req, res) => {
   const persona = getPersona(parsed.data.personaId);
   const id = crypto.randomUUID();
   const sessionCode = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const ownerId = resolveOrCreateClientId(req, res);
 
   const openingEntry: TranscriptEntry = {
     id: crypto.randomUUID(),
@@ -128,6 +134,7 @@ routerApiRouter.post('/sessions/router-start', async (req, res) => {
   createSessionRecord({
     id,
     sessionCode,
+    ownerId,
     channel: 'router_voice',
     personaId: persona.id,
     ideaBrief: parsed.data.ideaBrief.trim(),
@@ -172,11 +179,15 @@ routerApiRouter.post('/sessions/router-start', async (req, res) => {
  * and logs Speko-Request-ID & Speko-Attempt-ID.
  */
 routerApiRouter.post('/sessions/:id/speak', async (req, res) => {
-  const session = getSessionById(req.params.id);
-  if (!session) {
-    res.status(404).json({ error: 'Session not found' });
+  const access = checkSessionAccess(
+    getSessionById(req.params.id),
+    extractClientId(req),
+  );
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error });
     return;
   }
+  const session = access.session;
   if (!isSpekoConfigured()) {
     res.status(503).json({ error: 'SPEKO_API_KEY is not configured.' });
     return;
@@ -220,11 +231,15 @@ routerApiRouter.post('/sessions/:id/speak', async (req, res) => {
  * Persists transcript, tool events, and Speko-Request-ID / Speko-Attempt-ID trace headers.
  */
 routerApiRouter.post('/sessions/:id/voice-turn', async (req, res) => {
-  const session = getSessionById(req.params.id);
-  if (!session) {
-    res.status(404).json({ error: 'Session not found' });
+  const access = checkSessionAccess(
+    getSessionById(req.params.id),
+    extractClientId(req),
+  );
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error });
     return;
   }
+  const session = access.session;
   if (!isSpekoConfigured()) {
     res.status(503).json({ error: 'SPEKO_API_KEY is not configured.' });
     return;

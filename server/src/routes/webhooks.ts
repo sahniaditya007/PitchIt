@@ -103,6 +103,8 @@ function findOrCreateSessionFromWebhook(
     id: crypto.randomUUID(),
     sessionCode: generateCode(),
     spekoSessionId: spekoSessionId || null,
+    // Bind unprepared cold inbound calls to an unguessable claim token until claimed via sessionCode
+    ownerId: `unclaimed_inbound:${crypto.randomUUID()}`,
     channel: payload.direction === 'outbound' ? 'phone_outbound' : 'phone_inbound',
     personaId,
     ideaBrief: typeof metadata.ideaBrief === 'string' ? metadata.ideaBrief : '',

@@ -120,6 +120,7 @@ export interface DiligenceSession {
   toolEvents: ToolEventRecord[];
   routerTraces?: RouterTraceRecord[];
   memo: DiligenceMemo | null;
+  isDemo?: boolean;
   isPublicDemo: boolean;
   createdAt: string;
   updatedAt: string;

@@ -7,13 +7,18 @@ import {
   createSessionRecord,
   getSessionByCode,
   getSessionById,
-  listRecentSessions,
+  listSessionsForOwner,
   updateSessionRecord,
   type TranscriptEntry,
 } from '../db.js';
 import { buildSessionSystemPrompt, getPersona, listPersonas } from '../personas.js';
 import { generateDiligenceMemo } from '../services/memoGenerator.js';
 import { createBrowserCascadeSession, getSpekoClient } from '../spekoClient.js';
+import {
+  checkSessionAccess,
+  extractClientId,
+  resolveOrCreateClientId,
+} from '../utils/clientIdentity.js';
 import {
   checkPublicTunnelReachability,
   validatePublicBaseUrlFormat,
@@ -77,18 +82,66 @@ sessionsRouter.get('/config', (_req, res) => {
   });
 });
 
-sessionsRouter.get('/sessions', (_req, res) => {
-  res.json({ sessions: listRecentSessions(25) });
+sessionsRouter.get('/sessions', (req, res) => {
+  const clientId = extractClientId(req);
+  res.json({ sessions: listSessionsForOwner(clientId, 25) });
 });
 
 sessionsRouter.get('/sessions/:id', (req, res) => {
-  const session =
+  const found =
     getSessionById(req.params.id) ?? getSessionByCode(req.params.id);
-  if (!session) {
-    res.status(404).json({ error: 'Diligence session not found' });
+  const access = checkSessionAccess(found, extractClientId(req), {
+    allowDemoRead: true,
+  });
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error });
     return;
   }
-  res.json({ session });
+  res.json({ session: access.session });
+});
+
+const claimSchema = z.object({
+  sessionCode: z.string().trim().min(4).max(16),
+  callerLast4: z.string().trim().regex(/^\d{4}$/).optional(),
+});
+
+/**
+ * Claim an unprepared cold inbound phone session by its 6-character session code,
+ * attaching it to the caller's X-Client-Id workspace.
+ */
+sessionsRouter.post('/sessions/claim', (req, res) => {
+  const parsed = claimSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter a valid session code to claim an inbound call.' });
+    return;
+  }
+
+  const clientId = resolveOrCreateClientId(req, res);
+  const session = getSessionByCode(parsed.data.sessionCode);
+  if (!session || session.isDemo || session.isPublicDemo) {
+    res.status(404).json({ error: 'No claimable inbound call found for that session code.' });
+    return;
+  }
+
+  const isUnclaimed =
+    !session.ownerId || session.ownerId.startsWith('unclaimed_inbound:');
+  if (!isUnclaimed && session.ownerId !== clientId) {
+    res.status(403).json({
+      error: 'This session code belongs to another workspace and cannot be claimed.',
+    });
+    return;
+  }
+
+  if (parsed.data.callerLast4 && session.callerPhone) {
+    const digits = session.callerPhone.replace(/\D/g, '');
+    if (!digits.endsWith(parsed.data.callerLast4)) {
+      res.status(403).json({ error: 'Caller phone last 4 digits do not match this call.' });
+      return;
+    }
+  }
+
+  const claimed = updateSessionRecord(session.id, { ownerId: clientId }) ?? session;
+  res.json({ session: claimed });
 });
 
 /**
@@ -101,12 +154,14 @@ sessionsRouter.post('/sessions/prepare', (req, res) => {
     return;
   }
 
+  const clientId = resolveOrCreateClientId(req, res);
   const persona = getPersona(parsed.data.personaId);
   const callerPhone = parsed.data.callerPhone?.trim() || null;
 
   const session = createSessionRecord({
     id: crypto.randomUUID(),
     sessionCode: generateSessionCode(),
+    ownerId: clientId,
     channel: 'phone_inbound',
     personaId: persona.id,
     ideaBrief: parsed.data.ideaBrief.trim(),
@@ -139,6 +194,7 @@ sessionsRouter.post('/sessions/browser', async (req, res) => {
     return;
   }
 
+  const clientId = resolveOrCreateClientId(req, res);
   const persona = getPersona(parsed.data.personaId);
   const localId = crypto.randomUUID();
   const sessionCode = generateSessionCode();
@@ -147,6 +203,7 @@ sessionsRouter.post('/sessions/browser', async (req, res) => {
   const record = createSessionRecord({
     id: localId,
     sessionCode,
+    ownerId: clientId,
     channel: 'browser',
     personaId: persona.id,
     ideaBrief,
@@ -206,6 +263,7 @@ sessionsRouter.post('/sessions/outbound', async (req, res) => {
     return;
   }
 
+  const clientId = resolveOrCreateClientId(req, res);
   const persona = getPersona(parsed.data.personaId);
   const localId = crypto.randomUUID();
   const sessionCode = generateSessionCode();
@@ -219,6 +277,7 @@ sessionsRouter.post('/sessions/outbound', async (req, res) => {
   createSessionRecord({
     id: localId,
     sessionCode,
+    ownerId: clientId,
     channel: 'phone_outbound',
     personaId: persona.id,
     ideaBrief,
@@ -298,11 +357,15 @@ sessionsRouter.post('/sessions/outbound', async (req, res) => {
  * when the user ends a browser session (instant UX even before webhook delivery arrives).
  */
 sessionsRouter.post('/sessions/:id/client-transcript', async (req, res) => {
-  const session = getSessionById(req.params.id);
-  if (!session) {
-    res.status(404).json({ error: 'Session not found' });
+  const access = checkSessionAccess(
+    getSessionById(req.params.id),
+    extractClientId(req),
+  );
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error });
     return;
   }
+  const session = access.session;
 
   const parsed = clientTranscriptSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -342,11 +405,15 @@ sessionsRouter.post('/sessions/:id/client-transcript', async (req, res) => {
  * (`speko.calls.get`) and generates the Diligence Memo if the call has ended.
  */
 sessionsRouter.post('/sessions/:id/sync', async (req, res) => {
-  const session = getSessionById(req.params.id);
-  if (!session) {
-    res.status(404).json({ error: 'Session not found' });
+  const access = checkSessionAccess(
+    getSessionById(req.params.id),
+    extractClientId(req),
+  );
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error });
     return;
   }
+  const session = access.session;
   if (!session.spekoSessionId || !isSpekoConfigured()) {
     res.json({ session });
     return;
