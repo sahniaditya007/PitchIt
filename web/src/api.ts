@@ -35,7 +35,7 @@ export const api = {
   preparePhoneSession: async (payload: {
     personaId: PersonaId;
     ideaBrief: string;
-    callerPhone?: string;
+    callerPhone: string;
   }) => {
     const res = await requestJson<{
       session: DiligenceSession;

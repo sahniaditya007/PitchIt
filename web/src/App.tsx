@@ -9,7 +9,6 @@ import {
   Mic,
   PhoneCall,
   PhoneIncoming,
-  Radio,
 } from 'lucide-react';
 import { api } from './api';
 import {
@@ -75,6 +74,7 @@ export function App() {
   const [phoneInput, setPhoneInput] = useState('');
   const [outboundConsent, setOutboundConsent] = useState(true);
   const [outboundError, setOutboundError] = useState<string | null>(null);
+  const [inboundError, setInboundError] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<DiligenceSession | null>(
     null,
   );
@@ -232,24 +232,31 @@ export function App() {
   };
 
   const handlePrepareInbound = async () => {
-    setBusyAction('prepare');
+    setInboundError(null);
     setErrorBanner(null);
     setOutboundError(null);
+
+    if (!phoneInput.trim() || !E164_REGEX.test(normalizedPhone)) {
+      setInboundError(
+        'Enter your phone number with country code so we can recognize your call.',
+      );
+      return;
+    }
+
+    setBusyAction('prepare');
     setBrowserCreds(null);
     try {
-      const callerPhone = E164_REGEX.test(normalizedPhone)
-        ? normalizedPhone
-        : undefined;
       const res = await api.preparePhoneSession({
         personaId: selectedPersona,
         ideaBrief,
-        callerPhone,
+        callerPhone: normalizedPhone,
       });
       upsertSessionInList(res.session);
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'Failed to prepare session code',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Failed to prepare session code';
+      setInboundError(msg);
+      setErrorBanner(msg);
     } finally {
       setBusyAction(null);
     }
@@ -564,8 +571,8 @@ export function App() {
               />
 
               <div className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
-                {/* Top Strip: Routing Desk + Inbound Hotline */}
-                <div className="flex flex-col gap-4 border-b border-[#23252a] pb-5 sm:flex-row sm:items-center sm:justify-between">
+                {/* Top Strip: Active Desk */}
+                <div className="flex flex-col gap-3 border-b border-[#23252a] pb-5 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
                       Brief the Partner &amp; Launch Call
@@ -578,44 +585,15 @@ export function App() {
                     </p>
                   </div>
 
-                  {/* Inbound Cold-Call Line Inline Readout */}
-                  <div className="flex flex-wrap items-center gap-3 rounded-[6px] bg-[#161718] px-4 py-2.5 shadow-[inset_0_0_0_1px_#23252a]">
-                    <span className="flex items-center gap-1.5 text-[12px] text-[#8a8f98]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
-                      Inbound Line
-                    </span>
-                    {appConfig?.hotlinePhoneNumber ? (
-                      <>
-                        <a
-                          href={toTelHref(appConfig.hotlinePhoneNumber)}
-                          className="font-mono text-[14px] tabular-nums text-white transition-colors hover:text-[#d0d6e0]"
-                        >
-                          {formatHotlineNumber(appConfig.hotlinePhoneNumber)}
-                        </a>
-                        <button
-                          type="button"
-                          onClick={copyHotline}
-                          className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-[#23252a] bg-[#0f1011] px-2 text-[11px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white"
-                        >
-                          {copiedPhone ? (
-                            <Check className="h-3 w-3 text-[#27a644]" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                          {copiedPhone ? 'Copied' : 'Copy'}
-                        </button>
-                      </>
-                    ) : (
-                      <span className="font-mono text-[12px] text-[#8a8f98]">
-                        Hotline number unavailable
-                      </span>
-                    )}
-                  </div>
+                  <span className="inline-flex w-fit items-center gap-2 rounded-[6px] bg-[#161718] px-3 py-1.5 text-[12px] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
+                    <span>Browser or Phone · 24/7</span>
+                  </span>
                 </div>
 
-                {/* Launchpad Workspace Grid */}
+                {/* Primary Mode Grid: Pitch Brief (Left) + Browser / Callback Options (Right) */}
                 <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-                  <div className="flex flex-col justify-between space-y-2 lg:col-span-7">
+                  <div className="flex flex-col justify-between space-y-2 lg:col-span-6">
                     <div>
                       <div className="flex items-center justify-between gap-2">
                         <label
@@ -629,7 +607,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => setIdeaBrief('')}
-                            className="text-[12px] font-[510] text-[#8a8f98] hover:text-white"
+                            className="shrink-0 text-[12px] font-[510] text-[#8a8f98] hover:text-white"
                           >
                             Clear for Cold-Call
                           </button>
@@ -637,7 +615,7 @@ export function App() {
                       </div>
                       <textarea
                         id="idea-brief-input"
-                        rows={6}
+                        rows={7}
                         maxLength={2000}
                         value={ideaBrief}
                         onChange={(e) => setIdeaBrief(e.target.value)}
@@ -645,21 +623,31 @@ export function App() {
                         className="mt-2 w-full rounded-[6px] border border-white/[0.08] bg-white/[0.02] p-3.5 text-[14px] leading-relaxed text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
                       />
                     </div>
-                    <div className="flex items-center justify-between text-[12px] text-[#8a8f98]">
+                    <div className="flex items-center justify-between gap-3 text-[12px] text-[#8a8f98]">
                       <span>
                         {ideaBrief.trim()
                           ? 'Briefed mode: partner opens on your specifics'
                           : 'Cold-call mode: partner interrogates you from scratch'}
                       </span>
-                      <span className="font-mono tabular-nums">
+                      <span className="shrink-0 whitespace-nowrap font-mono tabular-nums">
                         {ideaBrief.length} / 2000
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex flex-col justify-between gap-5 border-t border-[#23252a] pt-5 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                    <div className="space-y-2">
-                      {/* Single Acid-Lime Primary CTA */}
+                  {/* Right Column: Primary Mode (Option A Browser + Option B Outbound Callback) */}
+                  <div className="flex flex-col justify-between gap-5 border-t border-[#23252a] pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                    {/* Option A: Talk Right Here in Your Browser */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-[510] text-white">
+                          Talk Right Here in Your Browser
+                        </span>
+                        <span className="rounded-[4px] border border-[#27a644]/40 bg-[#27a644]/10 px-2 py-0.5 text-[11px] font-[510] text-[#5cd879]">
+                          Instant · Free
+                        </span>
+                      </div>
+
                       <button
                         type="button"
                         disabled={busyAction !== null}
@@ -672,28 +660,30 @@ export function App() {
                           : 'Launch Live Browser Call'}
                       </button>
 
-                      {/* Neutral Ghost / Outline Secondary Action */}
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={handleStartRouterVoice}
-                        className="flex h-10 w-full items-center justify-center gap-2 rounded-[6px] border border-[#23252a] bg-[#161718] px-4 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white disabled:opacity-60"
-                      >
-                        <Radio className="h-3.5 w-3.5 text-[#02b8cc]" />
-                        {busyAction === 'router'
-                          ? 'Starting Voice Session...'
-                          : 'Start Instant Voice Session'}
-                      </button>
+                      <p className="text-[12px] leading-relaxed text-[#8a8f98]">
+                        Uses your computer or phone mic — no phone call needed.{' '}
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={handleStartRouterVoice}
+                          className="text-[#d0d6e0] underline decoration-[#383b3f] underline-offset-2 transition-colors hover:text-white disabled:opacity-60"
+                        >
+                          {busyAction === 'router'
+                            ? 'Starting turn-based session...'
+                            : 'Or use turn-based voice'}
+                        </button>
+                      </p>
                     </div>
 
-                    <div className="space-y-3 border-t border-[#23252a] pt-4">
+                    {/* Option B: Receive a Call From the Investor */}
+                    <div className="space-y-3 border-t border-[#23252a] pt-5">
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <label
                             htmlFor="phone-callback-input"
-                            className="block text-[12px] font-[510] text-[#d0d6e0]"
+                            className="block text-[13px] font-[510] text-white"
                           >
-                            OUTBOUND AI CALL — CALL ME OR ANY NUMBER
+                            Receive a Call From the Investor
                           </label>
                           {normalizedPhone &&
                             E164_REGEX.test(normalizedPhone) && (
@@ -702,8 +692,12 @@ export function App() {
                               </span>
                             )}
                         </div>
+                        <p className="mt-1 text-[12px] leading-relaxed text-[#8a8f98]">
+                          Enter your phone number and the AI partner will ring
+                          you within 5 seconds.
+                        </p>
 
-                        <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                        <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
                           <select
                             id="country-code-select"
                             aria-label="Country dialing code"
@@ -711,6 +705,7 @@ export function App() {
                             onChange={(e) => {
                               setCountryCode(e.target.value as CountryCodeValue);
                               setOutboundError(null);
+                              setInboundError(null);
                             }}
                             className="h-10 shrink-0 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-2.5 font-mono text-[12px] text-white focus:border-[#d0d6e0] focus:outline-none"
                           >
@@ -734,13 +729,14 @@ export function App() {
                             onChange={(e) => {
                               setPhoneInput(e.target.value);
                               if (outboundError) setOutboundError(null);
+                              if (inboundError) setInboundError(null);
                             }}
                             placeholder={selectedCountryOption.placeholder}
                             aria-invalid={Boolean(outboundError)}
                             aria-describedby={
                               outboundError ? 'outbound-phone-error' : undefined
                             }
-                            className="h-10 min-w-0 flex-1 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-3 font-mono text-[12px] text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
+                            className="h-10 w-full min-w-0 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-3 font-mono text-[12px] text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none sm:w-auto sm:flex-1"
                           />
 
                           <button
@@ -749,7 +745,7 @@ export function App() {
                             onClick={handleStartOutboundCall}
                             className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[6px] border px-3.5 text-[13px] font-[510] transition-colors disabled:opacity-60 ${
                               outboundConsent
-                                ? 'border-[#23252a] bg-[#161718] text-[#d0d6e0] hover:border-[#383b3f] hover:text-white'
+                                ? 'border-[#383b3f] bg-[#161718] text-white hover:border-[#d0d6e0] hover:bg-[#1e2022]'
                                 : 'border-[#23252a] bg-transparent text-[#8a8f98]'
                             }`}
                           >
@@ -760,7 +756,7 @@ export function App() {
                             )}
                             {busyAction === 'outbound'
                               ? 'Dialing...'
-                              : 'Call Number Now'}
+                              : 'Call My Phone Now'}
                           </button>
                         </div>
 
@@ -791,12 +787,133 @@ export function App() {
                           </p>
                         )}
                       </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Secondary Mode: Or Dial the AI Hotline Yourself (Inbound) */}
+                <div className="mt-6 space-y-4 rounded-[8px] border border-[#23252a] bg-[#161718] p-4 sm:p-5">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
+                        <h3 className="text-[14px] font-[510] text-white">
+                          Or Dial the AI Hotline Yourself
+                        </h3>
+                      </div>
+                      <p className="text-[12px] leading-relaxed text-[#8a8f98]">
+                        Dial{' '}
+                        {appConfig?.hotlinePhoneNumber ? (
+                          <a
+                            href={toTelHref(appConfig.hotlinePhoneNumber)}
+                            className="font-mono text-[#d0d6e0] underline decoration-[#383b3f] underline-offset-2 hover:text-white"
+                          >
+                            {formatHotlineNumber(appConfig.hotlinePhoneNumber)}
+                          </a>
+                        ) : (
+                          'the hotline number'
+                        )}{' '}
+                        from any phone to pitch cold, or enter your number below
+                        to bind your brief and generate a 6-digit session code.
+                      </p>
+                    </div>
+
+                    {appConfig?.hotlinePhoneNumber ? (
+                      <div className="inline-flex h-10 shrink-0 items-center justify-between gap-2.5 self-start rounded-[6px] border border-[#23252a] bg-[#0f1011] px-3 lg:self-center">
+                        <a
+                          href={toTelHref(appConfig.hotlinePhoneNumber)}
+                          className="font-mono text-[13px] tabular-nums text-white transition-colors hover:text-[#d0d6e0]"
+                        >
+                          {formatHotlineNumber(appConfig.hotlinePhoneNumber)}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={copyHotline}
+                          className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-[#23252a] bg-[#161718] px-2 text-[11px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white"
+                        >
+                          {copiedPhone ? (
+                            <Check className="h-3 w-3 text-[#27a644]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedPhone ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="shrink-0 self-start rounded-[6px] border border-[#23252a] bg-[#0f1011] px-3 py-2 font-mono text-[12px] text-[#8a8f98] lg:self-center">
+                        Hotline number unavailable
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="border-t border-[#23252a] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="inbound-caller-phone-input"
+                        className="block text-[12px] font-[510] text-white"
+                      >
+                        Your Phone Number (Required so we know it&apos;s you)
+                      </label>
+                      {normalizedPhone &&
+                        E164_REGEX.test(normalizedPhone) && (
+                          <span className="font-mono text-[11px] tabular-nums text-[#5cd879]">
+                            {normalizedPhone}
+                          </span>
+                        )}
+                    </div>
+
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <select
+                        id="inbound-country-code-select"
+                        aria-label="Inbound caller country dialing code"
+                        value={countryCode}
+                        onChange={(e) => {
+                          setCountryCode(e.target.value as CountryCodeValue);
+                          setOutboundError(null);
+                          setInboundError(null);
+                        }}
+                        className="h-10 shrink-0 rounded-[6px] border border-white/[0.08] bg-[#0f1011] px-2.5 font-mono text-[12px] text-white focus:border-[#d0d6e0] focus:outline-none"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option
+                            key={c.value}
+                            value={c.value}
+                            className="bg-[#0f1011] text-white"
+                          >
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        id="inbound-caller-phone-input"
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="off"
+                        required
+                        value={phoneInput}
+                        onChange={(e) => {
+                          setPhoneInput(e.target.value);
+                          if (inboundError) setInboundError(null);
+                          if (outboundError) setOutboundError(null);
+                        }}
+                        placeholder={selectedCountryOption.placeholder}
+                        aria-invalid={Boolean(inboundError)}
+                        aria-describedby={
+                          inboundError ? 'inbound-phone-error' : undefined
+                        }
+                        className="h-10 w-full min-w-0 rounded-[6px] border border-white/[0.08] bg-[#0f1011] px-3 font-mono text-[12px] text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none sm:w-auto sm:flex-1"
+                      />
 
                       <button
                         type="button"
                         disabled={busyAction !== null}
                         onClick={handlePrepareInbound}
-                        className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[6px] border border-[#23252a] bg-transparent px-3 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:bg-[#161718] hover:text-white disabled:opacity-60"
+                        className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[6px] border px-3.5 text-[13px] font-[510] transition-colors disabled:opacity-60 ${
+                          E164_REGEX.test(normalizedPhone)
+                            ? 'border-[#383b3f] bg-[#0f1011] text-white hover:border-[#d0d6e0] hover:bg-[#1e2022]'
+                            : 'border-[#23252a] bg-[#0f1011] text-[#8a8f98] hover:border-[#383b3f] hover:text-[#d0d6e0]'
+                        }`}
                       >
                         <KeyRound className="h-3.5 w-3.5 text-[#8a8f98]" />
                         {busyAction === 'prepare'
@@ -804,6 +921,21 @@ export function App() {
                           : 'Pre-Load Brief & Get Session Code'}
                       </button>
                     </div>
+
+                    <p className="mt-2 text-[12px] leading-relaxed text-[#8a8f98]">
+                      Call from this exact number so the partner immediately
+                      knows it&apos;s you and loads your brief.
+                    </p>
+
+                    {inboundError && (
+                      <p
+                        id="inbound-phone-error"
+                        role="alert"
+                        className="mt-2 rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-3 py-2 text-[12px] leading-relaxed text-[#f69393]"
+                      >
+                        {inboundError}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

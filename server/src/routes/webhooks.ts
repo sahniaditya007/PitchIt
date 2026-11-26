@@ -15,6 +15,7 @@ import {
 import { buildSessionSystemPrompt, getPersona } from '../personas.js';
 import { generateDiligenceMemo } from '../services/memoGenerator.js';
 import { validatePublicBaseUrlFormat } from '../utils/tunnelHealth.js';
+import { normalizePhoneToE164 } from '../utils/phone.js';
 import { requireSpekoSignature } from '../utils/webhookAuth.js';
 
 export const webhooksRouter = Router();
@@ -83,14 +84,31 @@ function findOrCreateSessionFromWebhook(
     if (bySpeko) return bySpeko;
   }
 
-  // Fallback for cold inbound PSTN calls not initiated from web UI
-  const callerPhone = asTrimmedString(payload.from);
-  if (callerPhone) {
-    const prepared = findLatestPreparedSessionForPhone(callerPhone);
+  const sessionCode =
+    asTrimmedString(metadata.sessionCode) ?? asTrimmedString(payload.session_code);
+  if (sessionCode) {
+    const byCode = getSessionByCode(sessionCode);
+    if (byCode) {
+      return (
+        updateSessionRecord(byCode.id, {
+          spekoSessionId: spekoSessionId || byCode.spekoSessionId,
+        }) ?? byCode
+      );
+    }
+  }
+
+  // Fallback for inbound PSTN calls matched by registered normalized E.164 caller number
+  const rawCallerPhone =
+    asTrimmedString(payload.from) ?? asTrimmedString(payload.caller_number);
+  const callerPhone = rawCallerPhone
+    ? (normalizePhoneToE164(rawCallerPhone) ?? rawCallerPhone)
+    : null;
+  if (rawCallerPhone) {
+    const prepared = findLatestPreparedSessionForPhone(rawCallerPhone);
     if (prepared) {
       return (
         updateSessionRecord(prepared.id, {
-          spekoSessionId: spekoSessionId || null,
+          spekoSessionId: spekoSessionId || prepared.spekoSessionId,
           channel: 'phone_inbound',
         }) ?? prepared
       );
@@ -140,8 +158,10 @@ webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res)
   try {
     if (eventType === 'call.pre_call') {
       const metadata = asRecord(payload.metadata);
-      const callerPhone = asTrimmedString(payload.from);
-      const sessionCode = asTrimmedString(metadata.sessionCode);
+      const callerPhone =
+        asTrimmedString(payload.from) ?? asTrimmedString(payload.caller_number);
+      const sessionCode =
+        asTrimmedString(metadata.sessionCode) ?? asTrimmedString(payload.session_code);
       const spekoSessionId =
         asTrimmedString(payload.session_id) ?? asTrimmedString(payload.call_id);
 

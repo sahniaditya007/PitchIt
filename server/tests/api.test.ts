@@ -551,6 +551,7 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
       body: JSON.stringify({
         personaId: 'skeptical_seed_vc',
         ideaBrief: 'Stealth proprietary semiconductor compiler for photonic chips.',
+        callerPhone: '+14155550222',
       }),
     });
     assert.equal(prepA.status, 201);
@@ -690,5 +691,108 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
       body: JSON.stringify({ sessionCode: coldJson.metadata.sessionCode }),
     });
     assert.equal(claimB.status, 403);
+  });
+
+  it('requires valid E.164 callerPhone on /sessions/prepare and matches inbound calls without sessionCode while keeping owner isolation', async () => {
+    const ownerClient = 'inbound-phone-owner-1';
+    const otherClient = 'inbound-phone-other-2';
+
+    const missingRes = await fetch(`${baseUrl}/api/sessions/prepare`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': ownerClient,
+      },
+      body: JSON.stringify({
+        personaId: 'operator_angel',
+        ideaBrief: 'Vertical payroll for maritime crews.',
+      }),
+    });
+    assert.equal(missingRes.status, 400);
+
+    const invalidRes = await fetch(`${baseUrl}/api/sessions/prepare`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': ownerClient,
+      },
+      body: JSON.stringify({
+        personaId: 'operator_angel',
+        ideaBrief: 'Vertical payroll for maritime crews.',
+        callerPhone: '12345',
+      }),
+    });
+    assert.equal(invalidRes.status, 400);
+
+    const prepRes = await fetch(`${baseUrl}/api/sessions/prepare`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': ownerClient,
+      },
+      body: JSON.stringify({
+        personaId: 'operator_angel',
+        ideaBrief: 'Vertical payroll for maritime crews.',
+        callerPhone: '+1 (415) 555-0333',
+      }),
+    });
+    assert.equal(prepRes.status, 201);
+    const prepJson = (await prepRes.json()) as {
+      session: { id: string; callerPhone: string; personaId: string };
+    };
+    assert.equal(prepJson.session.callerPhone, '+14155550333');
+
+    // Inbound call.pre_call arrives without sessionCode and with unprefixed digits in `from`
+    const preCallBody = JSON.stringify({
+      type: 'call.pre_call',
+      call_id: 'speko_phone_match_1',
+      session_id: 'speko_phone_match_1',
+      direction: 'inbound',
+      from: '14155550333',
+      metadata: {},
+    });
+    const preRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(preCallBody) },
+      body: preCallBody,
+    });
+    assert.equal(preRes.status, 200);
+    const preJson = (await preRes.json()) as {
+      systemPrompt: string;
+      metadata: { pitchitSessionId: string; personaId: string };
+    };
+    assert.equal(preJson.metadata.pitchitSessionId, prepJson.session.id);
+    assert.equal(preJson.metadata.personaId, 'operator_angel');
+    assert.ok(preJson.systemPrompt.includes('Vertical payroll for maritime crews.'));
+
+    // Lifecycle call.report completes the memo under ownerClient
+    const reportBody = JSON.stringify({
+      type: 'call.report',
+      call_id: 'speko_phone_match_1',
+      session_id: 'speko_phone_match_1',
+      sequence: 2,
+      transcript: {
+        entries: [{ id: '1', source: 'user', text: 'Maritime crew payroll with 12 fleets live.' }],
+      },
+    });
+    const repRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(reportBody) },
+      body: reportBody,
+    });
+    assert.equal(repRes.status, 200);
+
+    const ownerGet = await fetch(`${baseUrl}/api/sessions/${prepJson.session.id}`, {
+      headers: { 'X-Client-Id': ownerClient },
+    });
+    assert.equal(ownerGet.status, 200);
+    const ownerData = (await ownerGet.json()) as { session: { status: string; memo: unknown } };
+    assert.equal(ownerData.session.status, 'completed');
+    assert.ok(ownerData.session.memo);
+
+    const otherGet = await fetch(`${baseUrl}/api/sessions/${prepJson.session.id}`, {
+      headers: { 'X-Client-Id': otherClient },
+    });
+    assert.equal(otherGet.status, 403);
   });
 });

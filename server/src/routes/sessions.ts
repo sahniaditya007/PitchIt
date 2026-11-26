@@ -23,6 +23,7 @@ import {
   checkPublicTunnelReachability,
   validatePublicBaseUrlFormat,
 } from '../utils/tunnelHealth.js';
+import { normalizePhoneToE164 } from '../utils/phone.js';
 
 export const sessionsRouter = Router();
 
@@ -33,7 +34,17 @@ function generateSessionCode(): string {
 const prepareSchema = z.object({
   personaId: z.string().optional(),
   ideaBrief: z.string().max(2000).optional().default(''),
-  callerPhone: z.string().max(32).optional(),
+  callerPhone: z
+    .string({
+      required_error:
+        'Enter your phone number with country code so we can recognize your call.',
+    })
+    .trim()
+    .min(
+      1,
+      'Enter your phone number with country code so we can recognize your call.',
+    )
+    .max(32),
 });
 
 const outboundSchema = z.object({
@@ -145,7 +156,7 @@ sessionsRouter.post('/sessions/claim', (req, res) => {
 });
 
 /**
- * Prepare a session code & optional caller phone binding before dialing the inbound Speko number.
+ * Prepare a session code & required caller phone binding before dialing the inbound Speko number.
  */
 sessionsRouter.post('/sessions/prepare', (req, res) => {
   const parsed = prepareSchema.safeParse(req.body);
@@ -154,9 +165,17 @@ sessionsRouter.post('/sessions/prepare', (req, res) => {
     return;
   }
 
+  const callerPhone = normalizePhoneToE164(parsed.data.callerPhone);
+  if (!callerPhone) {
+    res.status(400).json({
+      error:
+        'Enter your phone number with country code in valid E.164 format (e.g. +919876543210 or +14155551234).',
+    });
+    return;
+  }
+
   const clientId = resolveOrCreateClientId(req, res);
   const persona = getPersona(parsed.data.personaId);
-  const callerPhone = parsed.data.callerPhone?.trim() || null;
 
   const session = createSessionRecord({
     id: crypto.randomUUID(),

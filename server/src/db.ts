@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import type { PersonaId } from './personas.js';
+import { normalizePhoneToE164 } from './utils/phone.js';
 
 export type CallStatus =
   | 'prepared'
@@ -282,13 +283,35 @@ export function getSessionByCode(code: string): DiligenceSession | null {
 export function findLatestPreparedSessionForPhone(
   phone: string,
 ): DiligenceSession | null {
-  const row = getDb()
-    .prepare(
-      `SELECT * FROM sessions
-       WHERE caller_phone = ? AND status IN ('prepared', 'ringing')
-       ORDER BY created_at DESC LIMIT 1`,
-    )
-    .get(phone) as Record<string, unknown> | undefined;
+  const trimmed = phone.trim();
+  if (!trimmed) return null;
+  const normalized = normalizePhoneToE164(trimmed);
+  const candidates =
+    normalized && normalized !== trimmed
+      ? [normalized, trimmed]
+      : [normalized ?? trimmed];
+
+  const row = (
+    candidates.length === 2
+      ? getDb()
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE channel = 'phone_inbound'
+               AND status IN ('prepared', 'ringing')
+               AND (caller_phone = ? OR caller_phone = ?)
+             ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(candidates[0], candidates[1])
+      : getDb()
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE channel = 'phone_inbound'
+               AND status IN ('prepared', 'ringing')
+               AND caller_phone = ?
+             ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(candidates[0])
+  ) as Record<string, unknown> | undefined;
   return row ? rowToSession(row) : null;
 }
 
