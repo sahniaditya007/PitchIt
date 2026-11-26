@@ -1,0 +1,72 @@
+name: Deploy PitchIt to NAS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pitchit-nas-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64, pitchit-nas]
+    timeout-minutes: 15
+    env:
+      PITCHIT_ENV_FILE: /home/aditya/PitchIt/.env
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check NAS environment file
+        run: test -r "$PITCHIT_ENV_FILE"
+
+      - name: Build production image
+        run: docker build -t "pitchit:${GITHUB_SHA}" .
+
+      - name: Deploy and verify
+        shell: bash
+        run: |
+          old_image=""
+          if docker container inspect pitchit >/dev/null 2>&1; then
+            old_image="$(docker inspect --format='{{.Config.Image}}' pitchit)"
+            docker rm -f pitchit
+          fi
+
+          if docker run -d \
+            --name pitchit \
+            --restart unless-stopped \
+            -p 3001:3001 \
+            -v pitchit-data:/app/data \
+            --env-file "$PITCHIT_ENV_FILE" \
+            "pitchit:${GITHUB_SHA}"; then
+            for attempt in {1..30}; do
+              if docker exec pitchit node -e \
+                "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" \
+                >/dev/null 2>&1; then
+                echo "PitchIt is healthy."
+                exit 0
+              fi
+              sleep 2
+            done
+          fi
+
+          echo "Deployment failed; recent container logs:"
+          docker logs --tail 100 pitchit || true
+          docker rm -f pitchit || true
+          if [ -n "$old_image" ]; then
+            echo "Restoring the previous image: $old_image"
+            docker run -d \
+              --name pitchit \
+              --restart unless-stopped \
+              -p 3001:3001 \
+              -v pitchit-data:/app/data \
+              --env-file "$PITCHIT_ENV_FILE" \
+              "$old_image"
+          fi
+          exit 1
