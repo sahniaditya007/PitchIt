@@ -63,6 +63,16 @@ after(async () => {
 });
 
 describe('PitchIt API, Tools & Speko Webhook Suite', () => {
+  it('returns 200 on /health and /api/health', async () => {
+    for (const healthPath of ['/health', '/api/health']) {
+      const res = await fetch(`${baseUrl}${healthPath}`);
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { ok: boolean; service: string };
+      assert.equal(data.ok, true);
+      assert.equal(data.service, 'pitchit-diligence-hotline');
+    }
+  });
+
   it('returns config with all 5 personas and seeded demo sessions', async () => {
     const cfgRes = await fetch(`${baseUrl}/api/config`);
     assert.equal(cfgRes.status, 200);

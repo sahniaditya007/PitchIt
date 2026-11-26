@@ -9,7 +9,9 @@ dotenv.config();
 
 export const config = {
   port: Number(process.env.PORT ?? 3001),
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv:
+    process.env.NODE_ENV ??
+    (process.env.RENDER === 'true' ? 'production' : 'development'),
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, ''),
   spekoApiKey: process.env.SPEKO_API_KEY ?? '',
   spekoBaseUrl: (process.env.SPEKO_BASE_URL ?? 'https://api.speko.dev').replace(/\/+$/, ''),
@@ -23,7 +25,9 @@ export const config = {
   tavilyApiKey: process.env.TAVILY_API_KEY ?? '',
   serperApiKey: process.env.SERPER_API_KEY ?? '',
   databasePath:
-    process.env.DATABASE_PATH ?? path.resolve(__dirname, '../../data/pitchit.db'),
+    process.env.SQLITE_DB_PATH ||
+    process.env.DATABASE_PATH ||
+    path.resolve(__dirname, '../../data/pitchit.db'),
 };
 
 export function isSpekoConfigured(): boolean {

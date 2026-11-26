@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "Adversarial Pitch & Idea Diligence Hotline powered by Speko Voice AI",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "workspaces": [
     "server",
     "web"

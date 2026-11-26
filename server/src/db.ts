@@ -122,11 +122,15 @@ let db: DatabaseSync | null = null;
 
 export function getDb(): DatabaseSync {
   if (db) return db;
-  const dir = path.dirname(config.databasePath);
+  const dbPath =
+    process.env.SQLITE_DB_PATH ||
+    process.env.DATABASE_PATH ||
+    config.databasePath;
+  const dir = path.dirname(dbPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  db = new DatabaseSync(config.databasePath);
+  db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS sessions (

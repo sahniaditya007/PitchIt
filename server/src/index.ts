@@ -30,7 +30,7 @@ export function createApp() {
     }),
   );
 
-  app.get('/api/health', (_req, res) => {
+  app.get(['/health', '/api/health'], (_req, res) => {
     res.json({ ok: true, service: 'pitchit-diligence-hotline' });
   });
 
@@ -45,7 +45,7 @@ export function createApp() {
   if (fs.existsSync(webDist)) {
     app.use(express.static(webDist));
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api')) {
+      if (req.path.startsWith('/api') || req.path === '/health') {
         next();
         return;
       }
@@ -62,8 +62,8 @@ const isMain =
 
 if (isMain) {
   const app = createApp();
-  app.listen(config.port, () => {
-    console.log(`PitchIt API listening on http://localhost:${config.port}`);
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(`PitchIt API listening on http://0.0.0.0:${config.port}`);
     logTunnelStartupDiagnostics(config.publicBaseUrl);
   });
 }
