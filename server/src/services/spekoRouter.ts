@@ -50,6 +50,40 @@ export interface RouterResponseHeaders {
   usageCharacters: number | null;
 }
 
+function createTimeoutSignal(
+  callerSignal?: AbortSignal,
+  timeoutMs?: number,
+): { signal: AbortSignal | undefined; cleanup: () => void } {
+  if (!callerSignal && (!timeoutMs || timeoutMs <= 0)) {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(new Error(`Speko Router request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer) clearTimeout(timer);
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
 /**
  * Builds a strict all-or-nothing routing object per Speko Router contract.
  * Never emits partial fields or empty allow_providers/deny_providers arrays.
@@ -179,7 +213,10 @@ export function wrapPcm16AsWav(
   return wav;
 }
 
-export async function routerFetchModels(): Promise<{
+export async function routerFetchModels(params?: {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{
   models: unknown;
   trace: RouterTraceRecord;
 }> {
@@ -187,25 +224,34 @@ export async function routerFetchModels(): Promise<{
     throw new Error('SPEKO_API_KEY is not configured.');
   }
 
-  const resp = await fetch(`${config.spekoRouterUrl}/v1/models`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${config.spekoApiKey}`,
-    },
-  });
+  const { signal, cleanup } = createTimeoutSignal(
+    params?.signal,
+    params?.timeoutMs,
+  );
+  try {
+    const resp = await fetch(`${config.spekoRouterUrl}/v1/models`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${config.spekoApiKey}`,
+      },
+      signal,
+    });
 
-  const hdrs = extractAndLogRouterHeaders('models', resp.headers, resp.status);
-  const data = await resp.json();
-  if (!resp.ok) {
-    const errMsg =
-      (data as { error?: { message?: string } })?.error?.message ??
-      `Router /v1/models failed (${resp.status})`;
-    throw new Error(errMsg);
+    const hdrs = extractAndLogRouterHeaders('models', resp.headers, resp.status);
+    const data = await resp.json();
+    if (!resp.ok) {
+      const errMsg =
+        (data as { error?: { message?: string } })?.error?.message ??
+        `Router /v1/models failed (${resp.status})`;
+      throw new Error(errMsg);
+    }
+    return {
+      models: data,
+      trace: toTraceRecord('models', null, hdrs),
+    };
+  } finally {
+    cleanup();
   }
-  return {
-    models: data,
-    trace: toTraceRecord('models', null, hdrs),
-  };
 }
 
 export async function routerTranscribeAudio(params: {
@@ -219,6 +265,7 @@ export async function routerTranscribeAudio(params: {
   sessionId?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{
   text: string;
   durationMs: number | null;
@@ -267,27 +314,34 @@ export async function routerTranscribeAudio(params: {
     params.isRawPcm ? 'audio.pcm' : 'audio.wav',
   );
 
-  const resp = await fetch(`${config.spekoRouterUrl}/v1/stt/transcriptions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.spekoApiKey}`,
-      'Idempotency-Key': idempotencyKey,
-    },
-    body: form,
-    signal: params.signal,
-  });
-
-  const hdrs = extractAndLogRouterHeaders('stt', resp.headers, resp.status, {
-    sessionId: params.sessionId,
-    idempotencyKey,
-  });
-
-  const data = (await resp.json()) as {
+  const { signal, cleanup } = createTimeoutSignal(params.signal, params.timeoutMs);
+  let resp: globalThis.Response;
+  let data: {
     text?: string;
     route?: { provider?: string; model?: string; region?: string; attempt_id?: string };
     usage?: { duration_ms?: number };
     error?: { message?: string };
   };
+  try {
+    resp = await fetch(`${config.spekoRouterUrl}/v1/stt/transcriptions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.spekoApiKey}`,
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: form,
+      signal,
+    });
+
+    data = (await resp.json()) as typeof data;
+  } finally {
+    cleanup();
+  }
+
+  const hdrs = extractAndLogRouterHeaders('stt', resp.headers, resp.status, {
+    sessionId: params.sessionId,
+    idempotencyKey,
+  });
 
   if (!resp.ok) {
     throw new Error(data.error?.message ?? `Router STT failed (${resp.status})`);
@@ -309,6 +363,7 @@ export async function routerSynthesizeSpeech(params: {
   sessionId?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{
   wavBytes: Uint8Array;
   pcmBytes: Uint8Array;
@@ -339,34 +394,42 @@ export async function routerSynthesizeSpeech(params: {
     body.voice = params.voice;
   }
 
-  const resp = await fetch(`${config.spekoRouterUrl}/v1/tts/speech`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.spekoApiKey}`,
-      'Idempotency-Key': idempotencyKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: params.signal,
-  });
+  const { signal, cleanup } = createTimeoutSignal(params.signal, params.timeoutMs);
+  let resp: globalThis.Response;
+  let hdrs: RouterResponseHeaders;
+  let pcmBytes: Uint8Array;
+  try {
+    resp = await fetch(`${config.spekoRouterUrl}/v1/tts/speech`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.spekoApiKey}`,
+        'Idempotency-Key': idempotencyKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
 
-  const hdrs = extractAndLogRouterHeaders('tts', resp.headers, resp.status, {
-    sessionId: params.sessionId,
-    idempotencyKey,
-  });
+    hdrs = extractAndLogRouterHeaders('tts', resp.headers, resp.status, {
+      sessionId: params.sessionId,
+      idempotencyKey,
+    });
 
-  if (!resp.ok) {
-    let errText = `Router TTS failed (${resp.status})`;
-    try {
-      const errJson = (await resp.json()) as { error?: { message?: string } };
-      if (errJson.error?.message) errText = errJson.error.message;
-    } catch {
-      // ignore non-json
+    if (!resp.ok) {
+      let errText = `Router TTS failed (${resp.status})`;
+      try {
+        const errJson = (await resp.json()) as { error?: { message?: string } };
+        if (errJson.error?.message) errText = errJson.error.message;
+      } catch {
+        // ignore non-json
+      }
+      throw new Error(errText);
     }
-    throw new Error(errText);
-  }
 
-  const pcmBytes = new Uint8Array(await resp.arrayBuffer());
+    pcmBytes = new Uint8Array(await resp.arrayBuffer());
+  } finally {
+    cleanup();
+  }
   const wavBytes = wrapPcm16AsWav(pcmBytes, sampleRateHz, 1);
 
   return {
@@ -395,6 +458,7 @@ export async function routerGenerateResponse(params: {
   sessionId?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<RouterLlmResponse> {
   if (!isSpekoConfigured()) {
     throw new Error('SPEKO_API_KEY is not configured.');
@@ -418,29 +482,36 @@ export async function routerGenerateResponse(params: {
     body.temperature = params.temperature;
   }
 
-  const resp = await fetch(`${config.spekoRouterUrl}/v1/llm/responses`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.spekoApiKey}`,
-      'Idempotency-Key': idempotencyKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: params.signal,
-  });
-
-  const hdrs = extractAndLogRouterHeaders('llm', resp.headers, resp.status, {
-    sessionId: params.sessionId,
-    idempotencyKey,
-  });
-
-  const data = (await resp.json()) as {
+  const { signal, cleanup } = createTimeoutSignal(params.signal, params.timeoutMs);
+  let resp: globalThis.Response;
+  let data: {
     id?: string;
     route?: { provider?: string; model?: string; region?: string; attempt_id?: string };
     output?: Array<Record<string, unknown>>;
     stop_reason?: string;
     error?: { message?: string };
   };
+  try {
+    resp = await fetch(`${config.spekoRouterUrl}/v1/llm/responses`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.spekoApiKey}`,
+        'Idempotency-Key': idempotencyKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    data = (await resp.json()) as typeof data;
+  } finally {
+    cleanup();
+  }
+
+  const hdrs = extractAndLogRouterHeaders('llm', resp.headers, resp.status, {
+    sessionId: params.sessionId,
+    idempotencyKey,
+  });
 
   if (!resp.ok) {
     throw new Error(data.error?.message ?? `Router LLM failed (${resp.status})`);

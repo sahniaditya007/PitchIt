@@ -24,7 +24,7 @@ export function DiligenceMemoView({ session, persona }: Props) {
 
   if (!memo) {
     return (
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-8 text-center text-sm text-zinc-400">
+      <div className="rounded-[12px] bg-[#0f1011] p-8 text-center text-[14px] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a]">
         Memo is still generating or unavailable for this session.
       </div>
     );
@@ -34,324 +34,397 @@ export function DiligenceMemoView({ session, persona }: Props) {
     setCheckedDays((prev) => ({ ...prev, [day]: !prev[day] }));
   };
 
+  const completedRoadmapCount = memo.sevenDayRoadmap.filter(
+    (s) => checkedDays[s.day],
+  ).length;
+
   return (
-    <div className="space-y-6">
-      {/* Shareable Social Verdict Card */}
+    <div className="animate-enter space-y-6">
       <ShareableScorecard
         memo={memo}
         persona={persona}
         sessionCode={session.sessionCode}
       />
 
-      {/* Rationale + Recording */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-zinc-400">
-            <FileText className="h-4 w-4 text-amber-400" />
-            Investment Committee Rationale
-          </div>
-          <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-400">
+      {/* 01 · Investment Committee Rationale + Recording */}
+      <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-3">
+          <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+            <FileText className="h-4 w-4 text-[#8a8f98]" />
+            <span>Investment Committee Rationale</span>
+          </h3>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-[#8a8f98]">
             <span>Channel: {session.channel}</span>
             {session.durationSeconds !== null && (
-              <span>Duration: {session.durationSeconds}s</span>
+              <span className="tabular-nums">
+                Duration: {session.durationSeconds}s
+              </span>
             )}
           </div>
         </div>
-        <p className="mt-3 text-sm leading-relaxed text-zinc-200">
+        <p className="mt-4 max-w-4xl text-[15px] leading-relaxed tracking-[-0.011em] text-[#d0d6e0]">
           {memo.verdictRationale}
         </p>
 
         {session.recordingUrl && (
-          <div className="mt-4 flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-            <Volume2 className="h-4 w-4 shrink-0 text-amber-400" />
+          <div className="mt-5 flex items-center gap-3 rounded-[6px] bg-[#161718] p-3 shadow-[inset_0_0_0_1px_#23252a]">
+            <Volume2 className="h-4 w-4 shrink-0 text-[#02b8cc]" />
             <audio controls src={session.recordingUrl} className="h-8 w-full" />
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Real-World Alternatives + Target Customer & Wedge */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-          <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-zinc-400">
-            <Search className="h-4 w-4 text-cyan-400" />
-            Real-World Alternatives Found
+      {/* 02 · Real-World Alternatives + Target Customer & Risks */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a] lg:col-span-6">
+          <div className="border-b border-[#23252a] pb-3">
+            <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+              <Search className="h-4 w-4 text-[#02b8cc]" />
+              <span>Real-World Alternatives Found</span>
+            </h3>
           </div>
-          <p className="mt-2 text-xs text-zinc-400 leading-relaxed">
+          <p className="mt-3 text-[13px] leading-relaxed text-[#d0d6e0]">
             {memo.differentiationAssessment}
           </p>
-          <div className="mt-4 space-y-3">
+
+          <div className="mt-5 divide-y divide-[#23252a] border-t border-[#23252a]">
             {memo.competitorsFound.map((comp) => (
-              <div
-                key={comp.name}
-                className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5"
-              >
+              <div key={comp.name} className="py-4 first:pt-4 last:pb-0">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-zinc-100">
+                  <h4 className="text-[14px] font-[510] text-white">
                     {comp.name}
-                  </span>
+                  </h4>
                   {comp.url && (
                     <a
                       href={comp.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-[11px] text-cyan-400 hover:underline"
+                      className="text-[12px] text-[#5ce1f0] underline decoration-[#02b8cc]/40 underline-offset-4 hover:text-white"
                     >
                       Source ↗
                     </a>
                   )}
                 </div>
-                <p className="mt-1 text-xs text-zinc-400">{comp.summary}</p>
-                <p className="mt-2 rounded bg-zinc-900 px-2.5 py-1.5 text-[11px] text-amber-200/90 border border-zinc-800">
-                  <span className="font-semibold text-amber-400">Gap: </span>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-[#8a8f98]">
+                  {comp.summary}
+                </p>
+                <p className="mt-2.5 border-l border-[#383b3f] pl-3 text-[12px] leading-relaxed text-[#d0d6e0]">
+                  <span className="font-[510] text-white">Gap: </span>
                   {comp.differentiationGap}
                 </p>
               </div>
             ))}
           </div>
-        </div>
+        </section>
 
-        <div className="space-y-6">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-            <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-zinc-400">
-              <Crosshair className="h-4 w-4 text-emerald-400" />
-              Target Customer Base &amp; Wedge
+        <div className="space-y-6 lg:col-span-6">
+          <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+            <div className="border-b border-[#23252a] pb-3">
+              <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+                <Crosshair className="h-4 w-4 text-[#27a644]" />
+                <span>Target Customer Base &amp; Wedge</span>
+              </h3>
             </div>
-            <dl className="mt-4 space-y-3 text-xs">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3">
-                <dt className="font-mono text-[10px] uppercase text-zinc-500">
+            <dl className="mt-4 divide-y divide-[#23252a] text-[13px]">
+              <div className="pb-3.5">
+                <dt className="text-[12px] text-[#8a8f98]">
                   Ideal First Customer
                 </dt>
-                <dd className="mt-1 text-zinc-200 leading-relaxed">
+                <dd className="mt-1 leading-relaxed text-[#d0d6e0]">
                   {memo.targetCustomerAndWedge.idealFirstCustomer}
                 </dd>
               </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3">
-                <dt className="font-mono text-[10px] uppercase text-zinc-500">
+              <div className="py-3.5">
+                <dt className="text-[12px] text-[#8a8f98]">
                   Distribution Wedge
                 </dt>
-                <dd className="mt-1 text-zinc-200 leading-relaxed">
+                <dd className="mt-1 leading-relaxed text-[#d0d6e0]">
                   {memo.targetCustomerAndWedge.distributionWedge}
                 </dd>
               </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3">
-                <dt className="font-mono text-[10px] uppercase text-zinc-500">
-                  Why They Pay Now
-                </dt>
-                <dd className="mt-1 text-zinc-200 leading-relaxed">
+              <div className="pt-3.5">
+                <dt className="text-[12px] text-[#8a8f98]">Why They Pay Now</dt>
+                <dd className="mt-1 leading-relaxed text-[#d0d6e0]">
                   {memo.targetCustomerAndWedge.whyTheyPayNow}
                 </dd>
               </div>
             </dl>
-          </div>
+          </section>
 
-          <div className="rounded-2xl border border-rose-500/20 bg-rose-950/10 p-6">
-            <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-rose-300">
-              <AlertTriangle className="h-4 w-4 text-rose-400" />
-              Biggest Risks &amp; Blind Spots Exposed
+          <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+            <div className="border-b border-[#23252a] pb-3">
+              <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+                <AlertTriangle className="h-4 w-4 text-[#eb5757]" />
+                <span>Risks &amp; Blind Spots Exposed</span>
+              </h3>
             </div>
-            <ul className="mt-3 space-y-2">
+            <ul className="mt-4 space-y-3">
               {memo.risksAndBlindSpots.map((risk, idx) => (
                 <li
                   key={idx}
-                  className="flex items-start gap-2.5 text-xs leading-relaxed text-zinc-200"
+                  className="flex items-start gap-3 text-[13px] leading-relaxed text-[#d0d6e0]"
                 >
-                  <span className="mt-0.5 font-mono text-[11px] font-bold text-rose-400">
-                    0{idx + 1}
+                  <span className="mt-0.5 shrink-0 font-mono text-[12px] tabular-nums text-[#eb5757]">
+                    {String(idx + 1).padStart(2, '0')}
                   </span>
                   <span>{risk}</span>
                 </li>
               ))}
             </ul>
-          </div>
+          </section>
         </div>
       </div>
 
-      {/* Recommended Funding & Accelerator Path */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-zinc-400">
-            <Landmark className="h-4 w-4 text-amber-400" />
-            Recommended Funding &amp; Accelerator Path
-          </div>
-          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-0.5 font-mono text-xs font-semibold text-amber-300">
+      {/* 03 · Recommended Funding & Accelerator Path */}
+      <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#23252a] pb-3">
+          <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+            <Landmark className="h-4 w-4 text-[#6366f1]" />
+            <span>Recommended Funding &amp; Accelerator Path</span>
+          </h3>
+          <span className="rounded-[4px] border border-[#6366f1]/40 bg-[#6366f1]/15 px-2.5 py-0.5 text-[12px] font-[510] text-[#a5b4fc]">
             {memo.recommendedFundingPath.primaryPath}
           </span>
         </div>
-        <p className="mt-2.5 text-sm text-zinc-300 leading-relaxed">
+        <p className="mt-4 max-w-4xl text-[14px] leading-relaxed text-[#d0d6e0]">
           {memo.recommendedFundingPath.summary}
         </p>
 
-        <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Accelerators */}
-          <div className="space-y-3">
-            <h4 className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-zinc-400">
-              <Award className="h-3.5 w-3.5 text-amber-400" />
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div>
+            <h4 className="mb-3 flex items-center gap-1.5 text-[12px] font-[510] text-[#8a8f98]">
+              <Award className="h-3.5 w-3.5 text-[#8b5cf6]" />
               Best-Fit Startup Accelerators
             </h4>
-            {memo.recommendedFundingPath.accelerators.map((acc) => (
-              <div
-                key={acc.name}
-                className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-white">
-                    {acc.name}
-                  </span>
-                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 border border-emerald-500/30">
-                    {acc.fitScore}% Fit
-                  </span>
+            <div className="divide-y divide-[#23252a] border-t border-[#23252a]">
+              {memo.recommendedFundingPath.accelerators.map((acc) => (
+                <div key={acc.name} className="py-4 first:pt-4 last:pb-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[14px] font-[510] text-white">
+                      {acc.name}
+                    </span>
+                    <span className="rounded-[4px] border border-[#27a644]/40 bg-[#27a644]/10 px-2 py-0.5 font-mono text-[11px] tabular-nums text-[#5cd879]">
+                      {acc.fitScore}% Fit
+                    </span>
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[#161718]"
+                  >
+                    <div
+                      className="h-full bg-[#27a644]"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, acc.fitScore))}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="mt-2 font-mono text-[12px] text-[#d0d6e0]">
+                    {acc.checkSizeOrTerms}
+                  </p>
+                  <p className="mt-2 text-[13px] leading-relaxed text-[#d0d6e0]">
+                    <span className="font-[510] text-white">Angle: </span>
+                    {acc.applicationAngle}
+                  </p>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-[#f69393]">
+                    <span className="font-[510] text-[#eb5757]">
+                      Readiness gap:{' '}
+                    </span>
+                    {acc.readinessGap}
+                  </p>
                 </div>
-                <p className="mt-1 font-mono text-[11px] text-amber-300">
-                  {acc.checkSizeOrTerms}
-                </p>
-                <p className="mt-2 text-xs text-zinc-300">
-                  <span className="font-semibold text-zinc-100">Angle: </span>
-                  {acc.applicationAngle}
-                </p>
-                <p className="mt-1.5 text-xs text-rose-200/90">
-                  <span className="font-semibold text-rose-400">Readiness Gap: </span>
-                  {acc.readinessGap}
-                </p>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
 
-          {/* Angel Profiles */}
-          <div className="space-y-3">
-            <h4 className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-zinc-400">
-              <Compass className="h-3.5 w-3.5 text-cyan-400" />
+          <div>
+            <h4 className="mb-3 flex items-center gap-1.5 text-[12px] font-[510] text-[#8a8f98]">
+              <Compass className="h-3.5 w-3.5 text-[#02b8cc]" />
               Ideal Angel Investor Profiles
             </h4>
-            {memo.recommendedFundingPath.angelProfiles.map((angel) => (
-              <div
-                key={angel.archetype}
-                className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-white">
-                    {angel.archetype}
-                  </span>
-                  <span className="font-mono text-[11px] text-cyan-300">
-                    {angel.typicalCheck}
-                  </span>
+            <div className="divide-y divide-[#23252a] border-t border-[#23252a]">
+              {memo.recommendedFundingPath.angelProfiles.map((angel) => (
+                <div
+                  key={angel.archetype}
+                  className="py-4 first:pt-4 last:pb-0"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[14px] font-[510] text-white">
+                      {angel.archetype}
+                    </span>
+                    <span className="font-mono text-[12px] text-[#5ce1f0]">
+                      {angel.typicalCheck}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-[13px] leading-relaxed text-[#d0d6e0]">
+                    <span className="font-[510] text-white">Looks for: </span>
+                    {angel.whatTheyLookFor}
+                  </p>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-[#8a8f98]">
+                    <span className="font-[510] text-[#d0d6e0]">
+                      How to reach:{' '}
+                    </span>
+                    {angel.recommendedPath}
+                  </p>
                 </div>
-                <p className="mt-2 text-xs text-zinc-300">
-                  <span className="font-semibold text-zinc-100">Looks for: </span>
-                  {angel.whatTheyLookFor}
-                </p>
-                <p className="mt-1.5 text-xs text-zinc-400">
-                  <span className="font-semibold text-zinc-200">How to reach: </span>
-                  {angel.recommendedPath}
-                </p>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* 7-Day Validation Roadmap */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-zinc-400">
-          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          Actionable 7-Day Validation Roadmap
+      {/* 04 · Actionable 7-Day Validation Roadmap */}
+      <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#23252a] pb-3">
+          <h3 className="flex items-center gap-2 text-[14px] font-[510] text-white">
+            <CheckCircle2 className="h-4 w-4 text-[#27a644]" />
+            <span>Actionable 7-Day Validation Roadmap</span>
+          </h3>
+          <span className="font-mono text-[12px] tabular-nums text-[#8a8f98]">
+            {completedRoadmapCount}/{memo.sevenDayRoadmap.length} completed
+          </span>
         </div>
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-3">
           {memo.sevenDayRoadmap.map((step) => {
             const done = Boolean(checkedDays[step.day]);
             return (
               <button
                 key={step.day}
                 type="button"
+                aria-pressed={done}
                 onClick={() => toggleDay(step.day)}
-                className={`rounded-xl border p-4 text-left transition ${
+                className={`flex flex-col justify-between rounded-[6px] p-4 text-left transition-colors ${
                   done
-                    ? 'border-emerald-500/50 bg-emerald-500/10'
-                    : 'border-zinc-800 bg-zinc-950/80 hover:border-zinc-700'
+                    ? 'bg-[#27a644]/10 shadow-[inset_0_0_0_1px_rgba(39,166,68,0.5)]'
+                    : 'bg-[#161718] shadow-[inset_0_0_0_1px_#23252a] hover:shadow-[inset_0_0_0_1px_#383b3f]'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold text-amber-300">
-                    {step.day}
-                  </span>
-                  <span
-                    className={`h-4 w-4 rounded border flex items-center justify-center text-[10px] ${
-                      done
-                        ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-bold'
-                        : 'border-zinc-700'
-                    }`}
-                  >
-                    {done ? '✓' : ''}
-                  </span>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[12px] text-[#d0d6e0]">
+                      {step.day}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 items-center justify-center rounded-[4px] border text-[10px] ${
+                        done
+                          ? 'border-[#27a644] bg-[#27a644] text-[#08090a]'
+                          : 'border-[#383b3f]'
+                      }`}
+                    >
+                      {done ? '✓' : ''}
+                    </span>
+                  </div>
+                  <p className="mt-2.5 text-[13px] leading-relaxed text-[#d0d6e0]">
+                    {step.action}
+                  </p>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-zinc-200">
-                  {step.action}
-                </p>
-                <p className="mt-2 font-mono text-[11px] text-emerald-300/90">
+                <p className="mt-3 border-t border-[#23252a] pt-2.5 text-[12px] text-[#5cd879]">
                   Goal: {step.successMetric}
                 </p>
               </button>
             );
           })}
         </div>
-      </div>
+      </section>
 
-      {/* Call Transcript */}
+      {/* 05 · Call Transcript */}
       {session.transcript.length > 0 && (
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-          <div className="mb-3 font-mono text-xs uppercase tracking-wider text-zinc-400">
-            Call Transcript ({session.transcript.length} turns)
+        <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+          <div className="mb-4 flex items-center justify-between border-b border-[#23252a] pb-3">
+            <h3 className="text-[14px] font-[510] text-white">
+              Call Transcript
+            </h3>
+            <span className="font-mono text-[12px] tabular-nums text-[#8a8f98]">
+              {session.transcript.length}{' '}
+              {session.transcript.length === 1 ? 'turn' : 'turns'}
+            </span>
           </div>
-          <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-            {session.transcript.map((entry, idx) => (
-              <div
-                key={`${entry.id}-${idx}`}
-                className={`rounded-xl border p-3 text-xs leading-relaxed ${
-                  entry.source === 'user'
-                    ? 'border-zinc-800 bg-zinc-950 text-zinc-100'
-                    : 'border-amber-500/20 bg-amber-500/5 text-amber-100'
-                }`}
-              >
-                <span className="mr-2 font-mono text-[10px] font-semibold uppercase text-zinc-400">
-                  {entry.source === 'user' ? 'Founder' : persona?.name ?? 'Investor'}
-                </span>
-                {entry.text}
-              </div>
-            ))}
+          <div className="max-h-96 space-y-3 overflow-y-auto pr-2">
+            {session.transcript.map((entry, idx) => {
+              const isUser = entry.source === 'user';
+              const isSystem = entry.source === 'system';
+
+              return (
+                <div
+                  key={`${entry.id}-${idx}`}
+                  className="border-l border-[#23252a] pl-3.5 py-1"
+                >
+                  <span
+                    className={`inline-block rounded-[4px] px-1.5 py-0.5 text-[11px] font-[510] ${
+                      isUser
+                        ? 'bg-[#161718] text-[#d0d6e0]'
+                        : isSystem
+                          ? 'border border-[#02b8cc]/40 bg-[#02b8cc]/10 text-[#5ce1f0]'
+                          : 'border border-[#6366f1]/40 bg-[#6366f1]/10 text-[#a5b4fc]'
+                    }`}
+                  >
+                    {isUser
+                      ? 'Founder'
+                      : isSystem
+                        ? 'System'
+                        : persona?.name ?? 'Investor'}
+                  </span>
+                  <p
+                    className={`mt-1.5 text-[13px] leading-relaxed ${
+                      isUser
+                        ? 'text-[#d0d6e0]'
+                        : isSystem
+                          ? 'text-[#8a8f98]'
+                          : 'text-white'
+                    }`}
+                  >
+                    {entry.text}
+                  </p>
+                </div>
+              );
+            })}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Speko Router Request/Attempt Invoice Audit Trail */}
+      {/* 06 · Speko Router Request/Attempt Invoice Audit Trail */}
       {session.routerTraces && session.routerTraces.length > 0 && (
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-          <div className="mb-3 font-mono text-xs uppercase tracking-wider text-zinc-400">
-            Speko Router Audit &amp; Invoice Trace ({session.routerTraces.length} calls)
+        <section className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+          <div className="mb-4 flex items-center justify-between border-b border-[#23252a] pb-3">
+            <h3 className="text-[14px] font-[510] text-white">
+              Speko Router Audit &amp; Invoice Trace
+            </h3>
+            <span className="font-mono text-[12px] tabular-nums text-[#8a8f98]">
+              {session.routerTraces.length} calls
+            </span>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left font-mono text-[11px]">
-              <thead className="border-b border-zinc-800 text-zinc-500">
+            <table className="w-full text-left font-mono text-[12px]">
+              <thead className="border-b border-[#23252a] text-[#8a8f98]">
                 <tr>
-                  <th className="py-2 pr-3">Op</th>
-                  <th className="py-2 pr-3">Provider / Model</th>
-                  <th className="py-2 pr-3">Speko-Request-ID</th>
-                  <th className="py-2">Speko-Attempt-ID</th>
+                  <th className="py-2 pr-4 font-normal">Op</th>
+                  <th className="py-2 pr-4 font-normal">Provider / Model</th>
+                  <th className="py-2 pr-4 font-normal">Speko-Request-ID</th>
+                  <th className="py-2 font-normal">Speko-Attempt-ID</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-800/60 text-zinc-300">
+              <tbody className="divide-y divide-[#23252a] text-[#d0d6e0]">
                 {session.routerTraces.map((tr) => (
                   <tr key={tr.id}>
-                    <td className="py-2 pr-3 uppercase text-cyan-400">{tr.operation}</td>
-                    <td className="py-2 pr-3">
-                      {tr.provider ?? 'auto'} {tr.model ? `· ${tr.model}` : ''}
+                    <td className="py-2.5 pr-4 uppercase text-[#5ce1f0]">
+                      {tr.operation}
                     </td>
-                    <td className="py-2 pr-3 text-zinc-400">{tr.requestId ?? '—'}</td>
-                    <td className="py-2 text-zinc-400">{tr.attemptId ?? '—'}</td>
+                    <td className="py-2.5 pr-4">
+                      {tr.provider ?? 'auto'}{' '}
+                      {tr.model ? `· ${tr.model}` : ''}
+                    </td>
+                    <td className="py-2.5 pr-4 text-[#8a8f98]">
+                      {tr.requestId ?? '—'}
+                    </td>
+                    <td className="py-2.5 text-[#8a8f98]">
+                      {tr.attemptId ?? '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
+import { SpekoApiError } from '@spekoai/sdk';
 import { z } from 'zod';
 import { config, isSpekoConfigured } from '../config.js';
 import {
@@ -13,6 +14,10 @@ import {
 import { buildSessionSystemPrompt, getPersona, listPersonas } from '../personas.js';
 import { generateDiligenceMemo } from '../services/memoGenerator.js';
 import { createBrowserCascadeSession, getSpekoClient } from '../spekoClient.js';
+import {
+  checkPublicTunnelReachability,
+  validatePublicBaseUrlFormat,
+} from '../utils/tunnelHealth.js';
 
 export const sessionsRouter = Router();
 
@@ -29,7 +34,11 @@ const prepareSchema = z.object({
 const outboundSchema = z.object({
   to: z
     .string()
-    .regex(/^\+[1-9]\d{6,14}$/, 'Phone number must be in E.164 format, e.g. +14155551234'),
+    .trim()
+    .regex(
+      /^\+[1-9]\d{6,14}$/,
+      'Phone number must be in E.164 format, e.g. +919876543210 or +14155551234',
+    ),
   personaId: z.string().optional(),
   ideaBrief: z.string().max(2000).optional().default(''),
 });
@@ -202,6 +211,11 @@ sessionsRouter.post('/sessions/outbound', async (req, res) => {
   const sessionCode = generateSessionCode();
   const ideaBrief = parsed.data.ideaBrief.trim();
 
+  const tunnelFmt = validatePublicBaseUrlFormat(config.publicBaseUrl);
+  if (!tunnelFmt.valid) {
+    console.warn(`[sessions/outbound] ${tunnelFmt.detail}`);
+  }
+
   createSessionRecord({
     id: localId,
     sessionCode,
@@ -246,6 +260,34 @@ sessionsRouter.post('/sessions/outbound', async (req, res) => {
     });
   } catch (err) {
     updateSessionRecord(localId, { status: 'failed' });
+
+    if (err instanceof SpekoApiError) {
+      const details = `${err.code} ${err.message}`.toLowerCase();
+      let guidance = '';
+      if (/pre_call|webhook|enotfound|econnrefused|unreachable|timed out/.test(details)) {
+        const probe = await checkPublicTunnelReachability(config.publicBaseUrl, 1500);
+        guidance = probe.ok
+          ? ` Confirm your Speko agent webhook points to ${config.publicBaseUrl}/api/webhooks/speko by running \`npm run setup:agent\`.`
+          : ` ${probe.detail}`;
+      } else if (/country|international|geo|destination|region|permission|allowed/.test(details)) {
+        guidance =
+          ' Check that international/outbound dialing to this country is enabled on your Speko workspace.';
+      } else if (/verified|trial|credit|balance|insufficient|fund/.test(details)) {
+        guidance =
+          ' Trial accounts may restrict outbound calls to verified numbers or require topped-up credits.';
+      } else if (/from|caller.?id|phone.?number/.test(details)) {
+        guidance =
+          ' Verify SPEKO_PHONE_NUMBER / SPEKO_PHONE_NUMBER_ID in .env matches an active Speko caller ID.';
+      }
+
+      const httpStatus = err.status >= 400 && err.status < 500 ? err.status : 502;
+      res.status(httpStatus).json({
+        error: `${err.message}${err.code ? ` (${err.code})` : ''}.${guidance}`.replace(/\.\./g, '.'),
+        code: err.code,
+      });
+      return;
+    }
+
     const msg = err instanceof Error ? err.message : 'Outbound call failed';
     res.status(502).json({ error: msg });
   }

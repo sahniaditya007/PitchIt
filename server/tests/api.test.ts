@@ -450,4 +450,69 @@ describe('PitchIt API, Tools & Speko Webhook Suite', () => {
       await new Promise<void>((resolve) => mockRouter.close(() => resolve()));
     }
   });
+
+  it('returns fast 200 fallback on call.pre_call and lifecycle webhooks even with missing or malformed payloads', async () => {
+    const preBody = JSON.stringify({
+      type: 'call.pre_call',
+      metadata: 'malformed-string-metadata',
+      from: 12345,
+    });
+    const preRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(preBody) },
+      body: preBody,
+    });
+    assert.equal(preRes.status, 200);
+    const preJson = (await preRes.json()) as {
+      firstMessage: string;
+      systemPrompt: string;
+      voice: string;
+      metadata: { personaId: string; sessionCode: string };
+    };
+    assert.ok(preJson.firstMessage.length > 10);
+    assert.ok(preJson.systemPrompt.length > 20);
+    assert.ok(preJson.voice.length > 0);
+    assert.equal(preJson.metadata.personaId, 'skeptical_seed_vc');
+    assert.ok(preJson.metadata.sessionCode.length > 0);
+
+    const reportBody = JSON.stringify({
+      type: 'call.report',
+      sequence: 'not-a-number',
+      transcript: 'malformed-transcript',
+      custom_data: 'not-an-object',
+    });
+    const reportRes = await fetch(`${baseUrl}/api/webhooks/speko`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signPayload(reportBody) },
+      body: reportBody,
+    });
+    assert.equal(reportRes.status, 200);
+    const reportJson = (await reportRes.json()) as { ok: boolean };
+    assert.equal(reportJson.ok, true);
+  });
+
+  it('validates PUBLIC_BASE_URL format and detects ephemeral Cloudflare Quick Tunnel hostnames', async () => {
+    const { validatePublicBaseUrlFormat, checkPublicTunnelReachability } = await import(
+      '../src/utils/tunnelHealth.js'
+    );
+
+    const missing = validatePublicBaseUrlFormat('');
+    assert.equal(missing.valid, false);
+    assert.equal(missing.issue, 'missing');
+
+    const httpOnly = validatePublicBaseUrlFormat('http://localhost:3001');
+    assert.equal(httpOnly.valid, false);
+    assert.equal(httpOnly.issue, 'not_https');
+
+    const quick = validatePublicBaseUrlFormat('https://addressed-wins-pads-pty.trycloudflare.com');
+    assert.equal(quick.valid, true);
+    assert.equal(quick.isEphemeralQuickTunnel, true);
+
+    const deadProbe = await checkPublicTunnelReachability(
+      'https://nonexistent-pitchit-tunnel-check.trycloudflare.com',
+      800,
+    );
+    assert.equal(deadProbe.ok, false);
+    assert.equal(deadProbe.issue, 'unreachable');
+  });
 });

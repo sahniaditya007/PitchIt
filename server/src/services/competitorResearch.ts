@@ -23,27 +23,91 @@ interface SearchSnippet {
   url?: string;
 }
 
-async function fetchWithTimeout(
+type SearchProvider = 'tavily' | 'serper' | 'duckduckgo' | 'none';
+
+const OVERALL_DEADLINE_MS = 3200;
+const SEARCH_STAGE_TIMEOUT_MS = 2000;
+const LLM_STAGE_TIMEOUT_MS = 1200;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
+
+interface CacheEntry {
+  value: CompetitorResearchOutput;
+  expiresAt: number;
+}
+
+const researchCache = new Map<string, CacheEntry>();
+
+function buildCacheKey(idea: string, industry: string, target: string, diff: string): string {
+  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
+  return `${norm(idea)}|${norm(industry)}|${norm(target)}|${norm(diff)}`;
+}
+
+function getCachedResearch(key: string): CompetitorResearchOutput | null {
+  const entry = researchCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    researchCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCachedResearch(key: string, value: CompetitorResearchOutput): void {
+  if (researchCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = researchCache.keys().next().value;
+    if (oldestKey !== undefined) researchCache.delete(oldestKey);
+  }
+  researchCache.set(key, {
+    value,
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
+}
+
+async function fetchWithDeadline(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  outerSignal?: AbortSignal,
 ): Promise<globalThis.Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onOuterAbort = () => controller.abort(outerSignal?.reason);
+
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      controller.abort(outerSignal.reason);
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => controller.abort(), Math.max(50, timeoutMs));
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
   }
 }
 
-async function searchWebSnippets(query: string): Promise<{
+/**
+ * Runs web search strictly within a single shared <= 2000ms stage budget.
+ * Never chains multiple 1600ms+ timeouts sequentially past the stage cap.
+ */
+async function searchWebSnippets(
+  query: string,
+  stageBudgetMs: number,
+  outerSignal: AbortSignal,
+): Promise<{
   snippets: SearchSnippet[];
-  provider: 'tavily' | 'serper' | 'duckduckgo' | 'none';
+  provider: SearchProvider;
 }> {
-  if (config.tavilyApiKey) {
+  const stageDeadline = Date.now() + Math.min(SEARCH_STAGE_TIMEOUT_MS, stageBudgetMs);
+  const remaining = () => stageDeadline - Date.now();
+
+  if (config.tavilyApiKey && remaining() > 200 && !outerSignal.aborted) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchWithDeadline(
         'https://api.tavily.com/search',
         {
           method: 'POST',
@@ -55,7 +119,8 @@ async function searchWebSnippets(query: string): Promise<{
             max_results: 4,
           }),
         },
-        1600,
+        remaining(),
+        outerSignal,
       );
       if (resp.ok) {
         const data = (await resp.json()) as {
@@ -72,13 +137,13 @@ async function searchWebSnippets(query: string): Promise<{
         if (snippets.length > 0) return { snippets, provider: 'tavily' };
       }
     } catch {
-      // fall through within 3.2s live-call budget
+      // fall through within remaining search budget
     }
   }
 
-  if (config.serperApiKey) {
+  if (config.serperApiKey && remaining() > 250 && !outerSignal.aborted) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchWithDeadline(
         'https://google.serper.dev/search',
         {
           method: 'POST',
@@ -88,7 +153,8 @@ async function searchWebSnippets(query: string): Promise<{
           },
           body: JSON.stringify({ q: query, num: 4 }),
         },
-        1600,
+        remaining(),
+        outerSignal,
       );
       if (resp.ok) {
         const data = (await resp.json()) as {
@@ -105,51 +171,84 @@ async function searchWebSnippets(query: string): Promise<{
         if (snippets.length > 0) return { snippets, provider: 'serper' };
       }
     } catch {
-      // fall through
+      // fall through within remaining search budget
     }
   }
 
-  // Zero-key DuckDuckGo Instant Answer fallback (fast JSON endpoint)
-  try {
-    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const resp = await fetchWithTimeout(ddgUrl, { method: 'GET' }, 1200);
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        AbstractText?: string;
-        Heading?: string;
-        AbstractURL?: string;
-        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
-      };
-      const snippets: SearchSnippet[] = [];
-      if (data.Heading && data.AbstractText) {
-        snippets.push({
-          title: data.Heading,
-          snippet: data.AbstractText.slice(0, 220),
-          url: data.AbstractURL,
-        });
-      }
-      for (const topic of data.RelatedTopics ?? []) {
-        if (topic.Text && snippets.length < 4) {
-          const [titlePart] = topic.Text.split(' - ');
+  // Zero-key DuckDuckGo Instant Answer fallback within remaining stage budget
+  if (remaining() > 250 && !outerSignal.aborted) {
+    try {
+      const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+      const resp = await fetchWithDeadline(
+        ddgUrl,
+        { method: 'GET' },
+        remaining(),
+        outerSignal,
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          AbstractText?: string;
+          Heading?: string;
+          AbstractURL?: string;
+          RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
+        };
+        const snippets: SearchSnippet[] = [];
+        if (data.Heading && data.AbstractText) {
           snippets.push({
-            title: (titlePart ?? topic.Text).slice(0, 60),
-            snippet: topic.Text.slice(0, 220),
-            url: topic.FirstURL,
+            title: data.Heading,
+            snippet: data.AbstractText.slice(0, 220),
+            url: data.AbstractURL,
           });
         }
+        for (const topic of data.RelatedTopics ?? []) {
+          if (topic.Text && snippets.length < 4) {
+            const [titlePart] = topic.Text.split(' - ');
+            snippets.push({
+              title: (titlePart ?? topic.Text).slice(0, 60),
+              snippet: topic.Text.slice(0, 220),
+              url: topic.FirstURL,
+            });
+          }
+        }
+        if (snippets.length > 0) return { snippets, provider: 'duckduckgo' };
       }
-      if (snippets.length > 0) return { snippets, provider: 'duckduckgo' };
+    } catch {
+      // fall through cleanly
     }
-  } catch {
-    // fall through
   }
 
   return { snippets: [], provider: 'none' };
 }
 
+function buildSnippetFallback(
+  snippets: SearchSnippet[],
+  provider: SearchProvider,
+  target: string,
+  diff: string,
+): CompetitorResearchOutput {
+  const competitors: CompetitorFinding[] = snippets.slice(0, 3).map((s) => ({
+    name: s.title,
+    summary: s.snippet,
+    differentiationGap: diff
+      ? `Test whether "${diff}" creates real switching value vs ${s.title}.`
+      : `Must prove 10x faster ROI or lower friction than ${s.title}.`,
+    url: s.url,
+  }));
+  const names = competitors.map((c) => c.name).join(' and ');
+  return {
+    competitors,
+    marketRealityCheck: `Active alternatives like ${names} already compete for budget here.`,
+    sharperWedgeSuggestion: target
+      ? `Narrow inside ${target} to the highest-pain urgent workflow.`
+      : 'Pick one high-ACV niche segment rather than pitching broadly.',
+    spokenSummary: `Live search found ${names} solving adjacent pieces of this. Ask how they beat them on distribution and switching cost.`,
+    source: provider === 'none' ? 'heuristic' : provider,
+  };
+}
+
 /**
  * Runs real-time competitor and market diligence strictly within Speko's
- * 4000ms webhook tool execution ceiling (hard internal budget ~3000ms).
+ * 4000ms webhook tool execution ceiling (hard outer deadline 3200ms).
  */
 export async function researchCompetitorsAndMarket(
   args: CompetitorResearchArgs,
@@ -159,13 +258,49 @@ export async function researchCompetitorsAndMarket(
   const target = (args.target_customer ?? '').trim();
   const diff = (args.differentiation_claim ?? '').trim();
 
-  const searchQuery = `${idea} ${industry} competitors alternatives software startups`;
-  const searchRes = await searchWebSnippets(searchQuery);
+  const cacheKey = buildCacheKey(idea, industry, target, diff);
+  const cached = getCachedResearch(cacheKey);
+  if (cached) {
+    return cached;
+  }
 
-  if (isSpekoConfigured()) {
-    try {
-      const abortCtrl = new AbortController();
-      const timeout = setTimeout(() => abortCtrl.abort(), 1800);
+  const deadlineAt = Date.now() + OVERALL_DEADLINE_MS;
+  const outerAbort = new AbortController();
+
+  // Preserve partial search results so an outer deadline during LLM synthesis
+  // still produces grounded competitor bullets instead of discarding snippets.
+  let latestSnippets: SearchSnippet[] = [];
+  let latestProvider: SearchProvider = 'none';
+
+  const buildBestFallback = (): CompetitorResearchOutput =>
+    latestSnippets.length > 0
+      ? buildSnippetFallback(latestSnippets, latestProvider, target, diff)
+      : buildDomainHeuristicCompetitors(idea, industry, target, diff);
+
+  const runPipeline = async (): Promise<CompetitorResearchOutput> => {
+    const searchQuery = `${idea} ${industry} competitors alternatives software startups`;
+    const searchBudget = Math.min(
+      SEARCH_STAGE_TIMEOUT_MS,
+      Math.max(100, deadlineAt - Date.now() - 200),
+    );
+    const searchRes = await searchWebSnippets(
+      searchQuery,
+      searchBudget,
+      outerAbort.signal,
+    );
+    latestSnippets = searchRes.snippets;
+    latestProvider = searchRes.provider;
+
+    const remainingForLlm = deadlineAt - Date.now();
+    if (
+      isSpekoConfigured() &&
+      !outerAbort.signal.aborted &&
+      remainingForLlm > 250
+    ) {
+      const llmBudget = Math.min(
+        LLM_STAGE_TIMEOUT_MS,
+        Math.max(100, remainingForLlm - 80),
+      );
       try {
         const prompt = `You are a live VC diligence research engine. Return ONLY valid JSON (no markdown) matching:
 {
@@ -191,7 +326,8 @@ Give 2 to 3 real, well-known competitors or closest incumbent alternatives.`;
           ],
           temperature: 0.2,
           maxOutputTokens: 350,
-          signal: abortCtrl.signal,
+          signal: outerAbort.signal,
+          timeoutMs: llmBudget,
         });
 
         const cleaned = result.text.replace(/```json|```/g, '').trim();
@@ -204,7 +340,7 @@ Give 2 to 3 real, well-known competitors or closest incumbent alternatives.`;
             url: searchRes.snippets[idx]?.url,
           }));
           const names = competitors.map((c) => c.name).join(' and ');
-          return {
+          const output: CompetitorResearchOutput = {
             competitors,
             marketRealityCheck:
               parsed.marketRealityCheck ??
@@ -216,37 +352,35 @@ Give 2 to 3 real, well-known competitors or closest incumbent alternatives.`;
             source:
               searchRes.provider !== 'none' ? searchRes.provider : 'speko_llm',
           };
+          setCachedResearch(cacheKey, output);
+          return output;
         }
-      } finally {
-        clearTimeout(timeout);
+      } catch {
+        // Fall through cleanly to snippet or heuristic fallback
       }
-    } catch {
-      // Fallback to deterministic synthesis below if Speko complete exceeds 1.8s
     }
-  }
 
-  if (searchRes.snippets.length > 0) {
-    const competitors: CompetitorFinding[] = searchRes.snippets.slice(0, 3).map((s) => ({
-      name: s.title,
-      summary: s.snippet,
-      differentiationGap: diff
-        ? `Test whether "${diff}" creates real switching value vs ${s.title}.`
-        : `Must prove 10x faster ROI or lower friction than ${s.title}.`,
-      url: s.url,
-    }));
-    const names = competitors.map((c) => c.name).join(' and ');
-    return {
-      competitors,
-      marketRealityCheck: `Active alternatives like ${names} already compete for budget here.`,
-      sharperWedgeSuggestion: target
-        ? `Narrow inside ${target} to the highest-pain urgent workflow.`
-        : 'Pick one high-ACV niche segment rather than pitching broadly.',
-      spokenSummary: `Live search found ${names} solving adjacent pieces of this. Ask how they beat them on distribution and switching cost.`,
-      source: searchRes.provider === 'none' ? 'heuristic' : searchRes.provider,
-    };
-  }
+    const fallback = buildBestFallback();
+    if (fallback.source !== 'heuristic') {
+      setCachedResearch(cacheKey, fallback);
+    }
+    return fallback;
+  };
 
-  return buildDomainHeuristicCompetitors(idea, industry, target, diff);
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadlinePromise = new Promise<CompetitorResearchOutput>((resolve) => {
+    deadlineTimer = setTimeout(() => {
+      outerAbort.abort(new Error('Competitor research exceeded 3200ms deadline'));
+      resolve(buildBestFallback());
+    }, OVERALL_DEADLINE_MS);
+  });
+
+  try {
+    return await Promise.race([runPipeline(), deadlinePromise]);
+  } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+    outerAbort.abort();
+  }
 }
 
 function buildDomainHeuristicCompetitors(

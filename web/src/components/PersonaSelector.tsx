@@ -5,94 +5,185 @@ interface Props {
   personas: PersonaSummary[];
   selectedId: PersonaId;
   onSelect: (id: PersonaId) => void;
+  loading?: boolean;
 }
 
-const ICON_MAP: Record<PersonaId, typeof ShieldAlert> = {
-  skeptical_seed_vc: ShieldAlert,
-  unit_economics_hawk: LineChart,
-  hype_contrarian: Flame,
-  accelerator_partner: Rocket,
-  operator_angel: Wrench,
+const PERSONA_META: Record<
+  PersonaId,
+  {
+    code: string;
+    category: string;
+    icon: typeof ShieldAlert;
+    tagColor: string;
+    tagStyle: string;
+  }
+> = {
+  skeptical_seed_vc: {
+    code: '01',
+    category: 'Seed VC',
+    icon: ShieldAlert,
+    tagColor: '#6366f1',
+    tagStyle: 'border-[#6366f1]/40 bg-[#6366f1]/10 text-[#a5b4fc]',
+  },
+  unit_economics_hawk: {
+    code: '02',
+    category: 'Margin VC',
+    icon: LineChart,
+    tagColor: '#27a644',
+    tagStyle: 'border-[#27a644]/40 bg-[#27a644]/10 text-[#5cd879]',
+  },
+  hype_contrarian: {
+    code: '03',
+    category: 'Contrarian',
+    icon: Flame,
+    tagColor: '#eb5757',
+    tagStyle: 'border-[#eb5757]/40 bg-[#eb5757]/10 text-[#f69393]',
+  },
+  accelerator_partner: {
+    code: '04',
+    category: 'Accelerator',
+    icon: Rocket,
+    tagColor: '#8b5cf6',
+    tagStyle: 'border-[#8b5cf6]/40 bg-[#8b5cf6]/10 text-[#c4b5fd]',
+  },
+  operator_angel: {
+    code: '05',
+    category: 'Angel',
+    icon: Wrench,
+    tagColor: '#02b8cc',
+    tagStyle: 'border-[#02b8cc]/40 bg-[#02b8cc]/10 text-[#5ce1f0]',
+  },
 };
 
-const ACCENT_RING: Record<string, string> = {
-  amber: 'border-amber-500/70 bg-amber-500/10 shadow-amber-500/10',
-  emerald: 'border-emerald-500/70 bg-emerald-500/10 shadow-emerald-500/10',
-  rose: 'border-rose-500/70 bg-rose-500/10 shadow-rose-500/10',
-  orange: 'border-orange-500/70 bg-orange-500/10 shadow-orange-500/10',
-  cyan: 'border-cyan-500/70 bg-cyan-500/10 shadow-cyan-500/10',
-};
-
-const ACCENT_BADGE: Record<string, string> = {
-  amber: 'text-amber-300 bg-amber-500/15 border-amber-500/30',
-  emerald: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
-  rose: 'text-rose-300 bg-rose-500/15 border-rose-500/30',
-  orange: 'text-orange-300 bg-orange-500/15 border-orange-500/30',
-  cyan: 'text-cyan-300 bg-cyan-500/15 border-cyan-500/30',
-};
-
-export function PersonaSelector({ personas, selectedId, onSelect }: Props) {
-  return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
-      {personas.map((persona) => {
-        const Icon = ICON_MAP[persona.id] ?? ShieldAlert;
-        const active = persona.id === selectedId;
-        const activeClasses =
-          ACCENT_RING[persona.accentColor] ?? ACCENT_RING.amber;
-        const badgeClasses =
-          ACCENT_BADGE[persona.accentColor] ?? ACCENT_BADGE.amber;
-
-        return (
-          <button
-            key={persona.id}
-            type="button"
-            onClick={() => onSelect(persona.id)}
-            className={`group flex flex-col justify-between rounded-xl border p-4 text-left transition-all ${
-              active
-                ? `${activeClasses} shadow-lg`
-                : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700 hover:bg-zinc-900'
-            }`}
+export function PersonaSelector({
+  personas,
+  selectedId,
+  onSelect,
+  loading = false,
+}: Props) {
+  if (loading && personas.length === 0) {
+    return (
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-5">
+        {Array.from({ length: 5 }).map((_, idx) => (
+          <div
+            key={idx}
+            className="h-56 rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a] animate-pulse"
           >
-            <div>
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border ${
-                    active
-                      ? badgeClasses
-                      : 'border-zinc-800 bg-zinc-800/70 text-zinc-400 group-hover:text-zinc-200'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                </span>
-                {active && (
-                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-950">
-                    Active
-                  </span>
-                )}
+            <div className="h-3 w-16 rounded-[4px] bg-[#161718]" />
+            <div className="mt-4 h-4 w-32 rounded-[4px] bg-[#161718]" />
+            <div className="mt-2 h-3 w-full rounded-[4px] bg-[#161718]" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const activePersona = personas.find((p) => p.id === selectedId) ?? personas[0];
+
+  return (
+    <div className="space-y-2">
+      <div
+        role="radiogroup"
+        aria-label="Evaluator persona"
+        className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-5"
+      >
+        {personas.map((persona) => {
+          const meta = PERSONA_META[persona.id] ?? PERSONA_META.skeptical_seed_vc;
+          const Icon = meta.icon;
+          const active = persona.id === selectedId;
+
+          return (
+            <button
+              key={persona.id}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              data-persona-id={persona.id}
+              onClick={() => onSelect(persona.id)}
+              className={`group flex flex-col justify-between rounded-[12px] p-5 text-left transition-colors duration-150 ${
+                active
+                  ? 'bg-[#161718] shadow-[inset_0_0_0_1px_#d0d6e0]'
+                  : 'bg-[#0f1011] shadow-[inset_0_0_0_1px_#23252a] hover:bg-[#141517] hover:shadow-[inset_0_0_0_1px_#383b3f]'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                      {meta.code}
+                    </span>
+                    <span
+                      className={`rounded-[4px] border px-1.5 py-0.5 text-[11px] font-[510] ${meta.tagStyle}`}
+                    >
+                      {meta.category}
+                    </span>
+                  </div>
+                  <Icon
+                    className="h-3.5 w-3.5 shrink-0 transition-colors"
+                    style={{ color: active ? '#ffffff' : '#8a8f98' }}
+                  />
+                </div>
+
+                <h3 className="mt-3 text-[15px] font-[510] tracking-[-0.011em] text-white">
+                  {persona.name}
+                </h3>
+                <p className="mt-0.5 text-[12px] leading-snug text-[#8a8f98]">
+                  {persona.firmRole}
+                </p>
+
+                <p className="mt-3 text-[13px] leading-relaxed text-[#d0d6e0]">
+                  {persona.tagline}
+                </p>
               </div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                {persona.name}
-              </h3>
-              <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                {persona.firmRole}
-              </p>
-              <p className="mt-2 text-xs leading-relaxed text-zinc-300/90">
-                {persona.tagline}
-              </p>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-1">
-              {persona.focusAreas.slice(0, 3).map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded bg-zinc-950/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 border border-zinc-800"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-          </button>
-        );
-      })}
+
+              <div className="mt-4 space-y-3 border-t border-[#23252a] pt-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {persona.focusAreas.slice(0, 3).map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-[4px] bg-[#08090a] px-1.5 py-0.5 text-[11px] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a]"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between">
+                  {active ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-[#23252a] px-2 py-0.5 text-[11px] font-[510] text-white">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: meta.tagColor }}
+                      />
+                      Active desk
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-[510] text-[#8a8f98] transition-colors group-hover:text-[#d0d6e0]">
+                      Select desk →
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {activePersona && (
+        <div className="flex flex-col gap-2 rounded-[12px] bg-[#0f1011] px-6 py-3.5 shadow-[inset_0_0_0_1px_#23252a] sm:flex-row sm:items-baseline sm:justify-between">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
+            <span className="shrink-0 text-[12px] font-[510] text-[#8a8f98]">
+              Opening prompt
+            </span>
+            <p className="text-[13px] leading-relaxed text-[#d0d6e0]">
+              &ldquo;{activePersona.openingLine}&rdquo;
+            </p>
+          </div>
+          <span className="shrink-0 text-[12px] font-[510] text-[#8a8f98]">
+            {activePersona.name}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

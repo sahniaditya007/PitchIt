@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
+import { config } from '../config.js';
 import {
   createSessionRecord,
   findLatestPreparedSessionForPhone,
@@ -13,6 +14,7 @@ import {
 } from '../db.js';
 import { buildSessionSystemPrompt, getPersona } from '../personas.js';
 import { generateDiligenceMemo } from '../services/memoGenerator.js';
+import { validatePublicBaseUrlFormat } from '../utils/tunnelHealth.js';
 import { requireSpekoSignature } from '../utils/webhookAuth.js';
 
 export const webhooksRouter = Router();
@@ -21,13 +23,27 @@ function generateCode(): string {
   return crypto.randomBytes(3).toString('hex').toUpperCase();
 }
 
+function asRecord(val: unknown): Record<string, unknown> {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : {};
+}
+
+function asTrimmedString(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function mapTranscriptEntries(raw: unknown): TranscriptEntry[] {
   const entries =
-    (raw as { entries?: Array<Record<string, unknown>> })?.entries ??
+    (asRecord(raw).entries as Array<Record<string, unknown>> | undefined) ??
     (Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : []);
 
+  if (!Array.isArray(entries)) return [];
+
   return entries
-    .filter((e) => typeof e.text === 'string' && e.text.trim().length > 0)
+    .filter((e) => e && typeof e === 'object' && typeof e.text === 'string' && e.text.trim().length > 0)
     .map((e, idx) => ({
       id: String(e.id ?? `entry-${idx}`),
       source:
@@ -47,20 +63,16 @@ function mapTranscriptEntries(raw: unknown): TranscriptEntry[] {
 function findOrCreateSessionFromWebhook(
   payload: Record<string, unknown>,
 ): DiligenceSession {
-  const spekoSessionId = String(
-    payload.session_id ?? payload.call_id ?? '',
-  ).trim();
-  const metadata = (payload.metadata ?? {}) as Record<string, unknown>;
-  const localSessionId =
-    typeof metadata.pitchitSessionId === 'string'
-      ? metadata.pitchitSessionId
-      : null;
+  const spekoSessionId =
+    asTrimmedString(payload.session_id) ?? asTrimmedString(payload.call_id) ?? '';
+  const metadata = asRecord(payload.metadata);
+  const localSessionId = asTrimmedString(metadata.pitchitSessionId);
 
   if (localSessionId) {
     const byLocal = getSessionById(localSessionId);
     if (byLocal) {
       if (spekoSessionId && !byLocal.spekoSessionId) {
-        return updateSessionRecord(byLocal.id, { spekoSessionId })!;
+        return updateSessionRecord(byLocal.id, { spekoSessionId }) ?? byLocal;
       }
       return byLocal;
     }
@@ -72,20 +84,20 @@ function findOrCreateSessionFromWebhook(
   }
 
   // Fallback for cold inbound PSTN calls not initiated from web UI
-  const callerPhone = typeof payload.from === 'string' ? payload.from : null;
+  const callerPhone = asTrimmedString(payload.from);
   if (callerPhone) {
     const prepared = findLatestPreparedSessionForPhone(callerPhone);
     if (prepared) {
-      return updateSessionRecord(prepared.id, {
-        spekoSessionId: spekoSessionId || null,
-        channel: 'phone_inbound',
-      })!;
+      return (
+        updateSessionRecord(prepared.id, {
+          spekoSessionId: spekoSessionId || null,
+          channel: 'phone_inbound',
+        }) ?? prepared
+      );
     }
   }
 
-  const personaId = getPersona(
-    typeof metadata.personaId === 'string' ? metadata.personaId : undefined,
-  ).id;
+  const personaId = getPersona(asTrimmedString(metadata.personaId)).id;
 
   return createSessionRecord({
     id: crypto.randomUUID(),
@@ -99,53 +111,82 @@ function findOrCreateSessionFromWebhook(
   });
 }
 
+function buildSafePreCallFallback(metadata: Record<string, unknown>) {
+  const persona = getPersona(asTrimmedString(metadata.personaId));
+  const ideaBrief = typeof metadata.ideaBrief === 'string' ? metadata.ideaBrief : '';
+  return {
+    firstMessage: persona.openingLine,
+    systemPrompt: buildSessionSystemPrompt(persona, ideaBrief),
+    voice: persona.voice,
+    metadata: {
+      ...metadata,
+      personaId: persona.id,
+      sessionCode: asTrimmedString(metadata.sessionCode) ?? generateCode(),
+    },
+  };
+}
+
 webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res) => {
-  const payload = (req.body ?? {}) as Record<string, unknown>;
-  const eventType = String(payload.type ?? '');
+  const payload = asRecord(req.body);
+  const eventType = typeof payload.type === 'string' ? payload.type.trim() : '';
+
+  const tunnelCheck = validatePublicBaseUrlFormat(config.publicBaseUrl);
+  if (!tunnelCheck.valid) {
+    console.warn(`[webhooks/speko] ${tunnelCheck.detail}`);
+  }
 
   try {
     if (eventType === 'call.pre_call') {
-      const metadata = (payload.metadata ?? {}) as Record<string, unknown>;
-      const callerPhone = typeof payload.from === 'string' ? payload.from : null;
-      const sessionCode =
-        typeof metadata.sessionCode === 'string' ? metadata.sessionCode : null;
+      const metadata = asRecord(payload.metadata);
+      const callerPhone = asTrimmedString(payload.from);
+      const sessionCode = asTrimmedString(metadata.sessionCode);
+      const spekoSessionId =
+        asTrimmedString(payload.session_id) ?? asTrimmedString(payload.call_id);
 
-      let matched = sessionCode ? getSessionByCode(sessionCode) : null;
-      if (!matched && callerPhone) {
-        matched = findLatestPreparedSessionForPhone(callerPhone);
+      try {
+        let matched = sessionCode ? getSessionByCode(sessionCode) : null;
+        if (!matched && callerPhone) {
+          matched = findLatestPreparedSessionForPhone(callerPhone);
+        }
+
+        const session = matched
+          ? (updateSessionRecord(matched.id, {
+              spekoSessionId: spekoSessionId ?? matched.spekoSessionId,
+              status: 'ringing',
+            }) ?? matched)
+          : findOrCreateSessionFromWebhook(payload);
+
+        const persona = getPersona(session.personaId);
+        res.status(200).json({
+          firstMessage: persona.openingLine,
+          systemPrompt: buildSessionSystemPrompt(persona, session.ideaBrief),
+          voice: persona.voice,
+          metadata: {
+            ...metadata,
+            pitchitSessionId: session.id,
+            personaId: persona.id,
+            sessionCode: session.sessionCode,
+          },
+        });
+      } catch (preCallErr) {
+        // Never abort an inbound/outbound call on transient lookup failures
+        console.error('[webhooks/speko] call.pre_call fallback triggered:', preCallErr);
+        res.status(200).json(buildSafePreCallFallback(metadata));
       }
-
-      const session = matched
-        ? updateSessionRecord(matched.id, {
-            spekoSessionId: String(payload.session_id ?? payload.call_id ?? '') || null,
-            status: 'ringing',
-          })!
-        : findOrCreateSessionFromWebhook(payload);
-
-      const persona = getPersona(session.personaId);
-      res.json({
-        firstMessage: persona.openingLine,
-        systemPrompt: buildSessionSystemPrompt(persona, session.ideaBrief),
-        voice: persona.voice,
-        metadata: {
-          ...metadata,
-          pitchitSessionId: session.id,
-          personaId: persona.id,
-          sessionCode: session.sessionCode,
-        },
-      });
       return;
     }
 
     const session = findOrCreateSessionFromWebhook(payload);
-    const seq = typeof payload.sequence === 'number' ? payload.sequence : 0;
+    const seq = typeof payload.sequence === 'number' && Number.isFinite(payload.sequence)
+      ? payload.sequence
+      : 0;
     if (seq > 0 && seq < session.lastSequence) {
-      res.json({ ok: true, ignoredOutOfOrder: true });
+      res.status(200).json({ ok: true, ignoredOutOfOrder: true });
       return;
     }
 
     if (eventType === 'call.status') {
-      const rawStatus = String(payload.status ?? '').toLowerCase();
+      const rawStatus = typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
       let nextStatus: CallStatus = session.status;
       if (rawStatus === 'ringing' || rawStatus === 'initiating') {
         nextStatus = 'ringing';
@@ -161,7 +202,7 @@ webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res)
         status: nextStatus,
         lastSequence: Math.max(session.lastSequence, seq),
       });
-      res.json({ ok: true, status: nextStatus });
+      res.status(200).json({ ok: true, status: nextStatus });
       return;
     }
 
@@ -174,7 +215,7 @@ webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res)
           ? payload.recording_url
           : session.recordingUrl;
       const durationSeconds =
-        typeof payload.duration_seconds === 'number'
+        typeof payload.duration_seconds === 'number' && Number.isFinite(payload.duration_seconds)
           ? payload.duration_seconds
           : session.durationSeconds;
       const summary =
@@ -182,30 +223,37 @@ webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res)
       const outcome =
         typeof payload.outcome === 'string' ? payload.outcome : session.spekoOutcome;
       const customData =
-        (payload.custom_data as Record<string, unknown> | undefined) ?? null;
+        payload.custom_data && typeof payload.custom_data === 'object' && !Array.isArray(payload.custom_data)
+          ? (payload.custom_data as Record<string, unknown>)
+          : null;
 
-      const updated = updateSessionRecord(session.id, {
-        status: session.memo ? 'completed' : 'generating_memo',
-        lastSequence: Math.max(session.lastSequence, seq),
-        transcript: transcript.length > 0 ? transcript : session.transcript,
-        recordingUrl,
-        durationSeconds,
-        spekoSummary: summary,
-        spekoOutcome: outcome,
-      })!;
+      const updated =
+        updateSessionRecord(session.id, {
+          status: session.memo ? 'completed' : 'generating_memo',
+          lastSequence: Math.max(session.lastSequence, seq),
+          transcript: transcript.length > 0 ? transcript : session.transcript,
+          recordingUrl,
+          durationSeconds,
+          spekoSummary: summary,
+          spekoOutcome: outcome,
+        }) ?? session;
 
       // Generate or refresh memo if not yet built (or if transcript newly arrived)
       if (!updated.memo || (eventType === 'call.report' && transcript.length > 0)) {
-        const memo = await generateDiligenceMemo(updated, customData);
-        updateSessionRecord(updated.id, {
-          status: 'completed',
-          memo,
-        });
+        try {
+          const memo = await generateDiligenceMemo(updated, customData);
+          updateSessionRecord(updated.id, {
+            status: 'completed',
+            memo,
+          });
+        } catch (memoErr) {
+          console.error('[webhooks/speko] Memo generation failed:', memoErr);
+        }
       } else {
         updateSessionRecord(updated.id, { status: 'completed' });
       }
 
-      res.json({ ok: true, sessionId: updated.id });
+      res.status(200).json({ ok: true, sessionId: updated.id });
       return;
     }
 
@@ -216,13 +264,17 @@ webhooksRouter.post('/speko', requireSpekoSignature('webhook'), async (req, res)
         recordingUrl: recordingUrl ?? session.recordingUrl,
         lastSequence: Math.max(session.lastSequence, seq),
       });
-      res.json({ ok: true });
+      res.status(200).json({ ok: true });
       return;
     }
 
-    res.json({ ok: true, unhandledEventType: eventType });
+    res.status(200).json({ ok: true, unhandledEventType: eventType || 'unknown' });
   } catch (err) {
     console.error('[webhooks/speko] Error processing webhook:', err);
-    res.status(500).json({ error: 'Webhook processing failed' });
+    if (eventType === 'call.pre_call') {
+      res.status(200).json(buildSafePreCallFallback(asRecord(payload.metadata)));
+      return;
+    }
+    res.status(200).json({ ok: false, recovered: true });
   }
 });

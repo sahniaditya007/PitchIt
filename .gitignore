@@ -30,3 +30,7 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+.agents
+.taste-skill
+skills-lock.json

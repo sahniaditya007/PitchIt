@@ -8,33 +8,57 @@ interface Props {
   sessionCode: string;
 }
 
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+      if (lines.length === maxLines) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines;
+}
+
 export function ShareableScorecard({ memo, persona, sessionCode }: Props) {
   const [copied, setCopied] = useState(false);
 
   const verdictStyle =
     memo.verdict === 'Term Sheet / Accept'
       ? {
-          badge: 'bg-emerald-500 text-zinc-950',
-          border: 'border-emerald-500/50',
-          glow: 'from-emerald-500/20 via-zinc-950 to-zinc-950',
-          scoreColor: '#10b981',
+          badge: 'border-[#27a644]/45 bg-[#27a644]/15 text-[#5cd879]',
+          accentHex: '#27a644',
+          scoreHex: '#5cd879',
         }
       : memo.verdict === 'Follow-Up Interview'
         ? {
-            badge: 'bg-amber-400 text-zinc-950',
-            border: 'border-amber-500/50',
-            glow: 'from-amber-500/20 via-zinc-950 to-zinc-950',
-            scoreColor: '#f59e0b',
+            badge: 'border-[#6366f1]/45 bg-[#6366f1]/15 text-[#a5b4fc]',
+            accentHex: '#6366f1',
+            scoreHex: '#a5b4fc',
           }
         : {
-            badge: 'bg-rose-500 text-white',
-            border: 'border-rose-500/50',
-            glow: 'from-rose-500/20 via-zinc-950 to-zinc-950',
-            scoreColor: '#f43f5e',
+            badge: 'border-[#eb5757]/45 bg-[#eb5757]/15 text-[#f69393]',
+            accentHex: '#eb5757',
+            scoreHex: '#f69393',
           };
 
   const handleCopyShareText = async () => {
-    const topAcc = memo.recommendedFundingPath.accelerators[0]?.name ?? 'Bootstrap / Angels';
+    const topAcc =
+      memo.recommendedFundingPath.accelerators[0]?.name ?? 'Bootstrap / Angels';
     const text = [
       `PITCHIT DILIGENCE VERDICT: ${memo.startupName}`,
       `Verdict: ${memo.verdict} (${memo.convictionScore}/100 Conviction)`,
@@ -55,46 +79,85 @@ export function ShareableScorecard({ memo, persona, sessionCode }: Props) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#090B10';
+    // Linear Midnight Precision Instrument Canvas
+    ctx.fillStyle = '#08090a';
     ctx.fillRect(0, 0, 1200, 630);
 
-    ctx.strokeStyle = verdictStyle.scoreColor;
-    ctx.lineWidth = 4;
-    ctx.strokeRect(24, 24, 1152, 582);
+    // Carbon inner frame with 1px graphite hairline
+    ctx.fillStyle = '#0f1011';
+    ctx.fillRect(36, 36, 1128, 558);
+    ctx.strokeStyle = '#23252a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(36, 36, 1128, 558);
 
-    ctx.fillStyle = '#a1a1aa';
-    ctx.font = 'bold 20px monospace';
-    ctx.fillText(`PITCHIT DILIGENCE SCORECARD · #${sessionCode}`, 64, 80);
+    // Subtle top verdict hairline
+    ctx.fillStyle = verdictStyle.accentHex;
+    ctx.fillRect(36, 36, 1128, 4);
 
+    // Session code & header
+    ctx.fillStyle = '#8a8f98';
+    ctx.font = '400 18px "JetBrains Mono", monospace';
+    ctx.fillText(`PITCHIT INVESTMENT COMMITTEE  ·  #${sessionCode}`, 76, 92);
+
+    // Verdict pill label
+    ctx.fillStyle = verdictStyle.scoreHex;
+    ctx.font = '500 20px "Inter", system-ui, sans-serif';
+    ctx.fillText(memo.verdict.toUpperCase(), 76, 146);
+
+    // Startup name (capped weight <= 590)
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 52px sans-serif';
-    ctx.fillText(memo.startupName.slice(0, 32), 64, 155);
+    ctx.font = '500 48px "Inter", system-ui, sans-serif';
+    ctx.fillText(memo.startupName.slice(0, 28), 76, 212);
 
-    ctx.fillStyle = '#d4d4d8';
-    ctx.font = '26px sans-serif';
-    ctx.fillText(memo.oneLiner.slice(0, 74), 64, 205);
+    // Wrapped one-liner
+    ctx.fillStyle = '#d0d6e0';
+    ctx.font = '400 22px "Inter", system-ui, sans-serif';
+    const oneLinerLines = wrapCanvasText(ctx, memo.oneLiner, 740, 2);
+    oneLinerLines.forEach((line, idx) => {
+      ctx.fillText(line, 76, 258 + idx * 32);
+    });
 
-    ctx.fillStyle = verdictStyle.scoreColor;
-    ctx.font = 'bold 116px monospace';
-    ctx.fillText(`${memo.convictionScore}`, 64, 370);
-    ctx.fillStyle = '#71717a';
-    ctx.font = 'bold 34px monospace';
-    ctx.fillText('/100 CONVICTION', 240, 355);
+    // Obsidian conviction readout box
+    ctx.fillStyle = '#161718';
+    ctx.fillRect(880, 128, 240, 190);
+    ctx.strokeStyle = '#23252a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(880, 128, 240, 190);
 
-    ctx.fillStyle = verdictStyle.scoreColor;
-    ctx.font = 'bold 32px monospace';
-    ctx.fillText(`VERDICT: ${memo.verdict.toUpperCase()}`, 64, 440);
+    ctx.fillStyle = '#e4f222';
+    ctx.font = '400 92px "JetBrains Mono", monospace';
+    const scoreText = `${memo.convictionScore}`;
+    const scoreWidth = ctx.measureText(scoreText).width;
+    ctx.fillText(scoreText, 880 + (240 - scoreWidth) / 2, 242);
 
-    ctx.fillStyle = '#e4e4e7';
-    ctx.font = '24px sans-serif';
-    ctx.fillText(memo.shareableTagline.slice(0, 82), 64, 505);
+    ctx.fillStyle = '#8a8f98';
+    ctx.font = '400 15px "JetBrains Mono", monospace';
+    const labelText = 'CONVICTION / 100';
+    const labelWidth = ctx.measureText(labelText).width;
+    ctx.fillText(labelText, 880 + (240 - labelWidth) / 2, 288);
 
-    ctx.fillStyle = '#71717a';
-    ctx.font = '20px monospace';
+    // Tagline quote
+    ctx.fillStyle = '#d0d6e0';
+    ctx.font = '400 20px "Inter", system-ui, sans-serif';
+    const tagLines = wrapCanvasText(ctx, `"${memo.shareableTagline}"`, 1040, 2);
+    tagLines.forEach((line, idx) => {
+      ctx.fillText(line, 76, 400 + idx * 30);
+    });
+
+    // Hairline divider
+    ctx.strokeStyle = '#23252a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(76, 504);
+    ctx.lineTo(1124, 504);
+    ctx.stroke();
+
+    ctx.fillStyle = '#8a8f98';
+    ctx.font = '400 16px "JetBrains Mono", monospace';
     ctx.fillText(
-      `Persona: ${persona?.name ?? 'Seed VC'} · Path: ${memo.recommendedFundingPath.primaryPath}`,
-      64,
-      565,
+      `Evaluator: ${persona?.name ?? 'Seed VC'}   ·   Path: ${memo.recommendedFundingPath.primaryPath}   ·   Match: ${memo.recommendedFundingPath.accelerators[0]?.name ?? 'Operator Angels'}`,
+      76,
+      548,
     );
 
     const link = document.createElement('a');
@@ -104,27 +167,33 @@ export function ShareableScorecard({ memo, persona, sessionCode }: Props) {
   };
 
   return (
-    <div
-      className={`rounded-2xl border ${verdictStyle.border} bg-gradient-to-br ${verdictStyle.glow} p-6 shadow-2xl`}
+    <article
+      aria-label="Shareable Verdict Scorecard"
+      className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-zinc-400">
-          <Share2 className="h-3.5 w-3.5" />
-          Shareable Verdict Card · #{sessionCode}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-4">
+        <div className="flex items-center gap-2 text-[12px] font-[510] text-[#8a8f98]">
+          <Share2 className="h-3.5 w-3.5 text-[#d0d6e0]" />
+          <span>Investment Committee Verdict</span>
+          <span className="font-mono text-[#d0d6e0]">#{sessionCode}</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleCopyShareText}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#23252a] bg-[#161718] px-3 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-            {copied ? 'Copied!' : 'Copy Post'}
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-[#27a644]" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            {copied ? 'Copied' : 'Copy Post'}
           </button>
           <button
             type="button"
             onClick={handleDownloadCard}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#e4f222] px-4 text-[13px] font-[510] text-[#08090a] shadow-[inset_0_1px_0_rgba(255,255,255,0.4)] transition-colors hover:bg-[#ecf74f]"
           >
             <Download className="h-3.5 w-3.5" />
             Download PNG
@@ -132,51 +201,58 @@ export function ShareableScorecard({ memo, persona, sessionCode }: Props) {
         </div>
       </div>
 
-      <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+      <div className="mt-6 flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
+        <div className="max-w-2xl">
           <span
-            className={`inline-block rounded-full px-3 py-1 font-mono text-xs font-bold uppercase tracking-wider ${verdictStyle.badge}`}
+            className={`inline-block rounded-[4px] border px-2.5 py-0.5 text-[12px] font-[510] ${verdictStyle.badge}`}
           >
             {memo.verdict}
           </span>
-          <h3 className="mt-3 text-2xl font-bold tracking-tight text-white">
+          <h2 className="mt-3 text-[28px] font-[510] leading-tight tracking-[-0.012em] text-white sm:text-[32px]">
             {memo.startupName}
-          </h3>
-          <p className="mt-1 text-sm text-zinc-300">{memo.oneLiner}</p>
-          <p className="mt-3 font-mono text-xs text-zinc-400">
-            &ldquo;{memo.shareableTagline}&rdquo;
+          </h2>
+          <p className="mt-1.5 text-[15px] leading-relaxed tracking-[-0.011em] text-[#d0d6e0]">
+            {memo.oneLiner}
           </p>
+          <blockquote className="mt-4 border-l border-[#383b3f] pl-3.5 text-[13px] leading-relaxed text-[#8a8f98]">
+            &ldquo;{memo.shareableTagline}&rdquo;
+          </blockquote>
         </div>
 
-        <div className="shrink-0 rounded-2xl border border-zinc-800 bg-zinc-950/90 px-6 py-4 text-center">
+        <div className="shrink-0 rounded-[6px] bg-[#161718] px-6 py-5 text-center shadow-[inset_0_0_0_1px_#23252a] sm:min-w-[176px]">
           <div
-            className="font-mono text-5xl font-bold tabular-nums"
-            style={{ color: verdictStyle.scoreColor }}
+            className="font-mono text-[44px] leading-none tabular-nums"
+            style={{ color: verdictStyle.scoreHex }}
           >
             {memo.convictionScore}
           </div>
-          <div className="mt-1 font-mono text-[10px] uppercase tracking-widest text-zinc-400">
+          <div className="mt-2 font-mono text-[11px] uppercase tracking-wider text-[#8a8f98]">
             Conviction / 100
           </div>
         </div>
       </div>
 
-      <div className="mt-5 grid grid-cols-1 gap-2 border-t border-zinc-800/80 pt-4 text-xs sm:grid-cols-3">
+      <dl className="mt-6 grid grid-cols-1 gap-4 border-t border-[#23252a] pt-4 text-[13px] sm:grid-cols-3">
         <div>
-          <span className="font-mono text-[10px] uppercase text-zinc-500">Evaluator</span>
-          <p className="font-medium text-zinc-200">{persona?.name ?? 'Seed VC'}</p>
+          <dt className="text-[12px] text-[#8a8f98]">Evaluator</dt>
+          <dd className="mt-0.5 font-[510] text-white">
+            {persona?.name ?? 'Seed VC'}
+          </dd>
         </div>
         <div>
-          <span className="font-mono text-[10px] uppercase text-zinc-500">Capital Path</span>
-          <p className="font-medium text-zinc-200">{memo.recommendedFundingPath.primaryPath}</p>
+          <dt className="text-[12px] text-[#8a8f98]">Capital Path</dt>
+          <dd className="mt-0.5 font-[510] text-white">
+            {memo.recommendedFundingPath.primaryPath}
+          </dd>
         </div>
         <div>
-          <span className="font-mono text-[10px] uppercase text-zinc-500">Top Program Match</span>
-          <p className="font-medium text-zinc-200">
-            {memo.recommendedFundingPath.accelerators[0]?.name ?? 'Operator Angels'}
-          </p>
+          <dt className="text-[12px] text-[#8a8f98]">Top Program Match</dt>
+          <dd className="mt-0.5 font-[510] text-white">
+            {memo.recommendedFundingPath.accelerators[0]?.name ??
+              'Operator Angels'}
+          </dd>
         </div>
-      </div>
-    </div>
+      </dl>
+    </article>
   );
 }

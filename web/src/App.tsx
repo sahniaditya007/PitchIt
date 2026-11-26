@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   Copy,
   KeyRound,
+  Loader2,
   Mic,
   PhoneCall,
   PhoneIncoming,
-  Sparkles,
-  Terminal,
+  Radio,
 } from 'lucide-react';
 import { api } from './api';
 import { DiligenceMemoView } from './components/DiligenceMemoView';
@@ -18,15 +19,49 @@ import type {
   AppConfigResponse,
   DiligenceSession,
   PersonaId,
+  VerdictType,
 } from './types';
+
+type VerdictFilter = 'all' | VerdictType | 'in_progress';
+
+const COUNTRY_CODES = [
+  { value: '+91', label: '+91 IN', placeholder: '9876543210' },
+  { value: '+1', label: '+1 US/CA', placeholder: '4155551234' },
+  { value: '+44', label: '+44 UK', placeholder: '7700900123' },
+  { value: '+65', label: '+65 SG', placeholder: '81234567' },
+  { value: '+971', label: '+971 AE', placeholder: '501234567' },
+  { value: 'custom', label: 'Custom +', placeholder: '+14155551234' },
+] as const;
+
+type CountryCodeValue = (typeof COUNTRY_CODES)[number]['value'];
+
+const E164_REGEX = /^\+[1-9]\d{6,14}$/;
+
+function normalizeToE164(countryCode: CountryCodeValue, raw: string): string {
+  const cleaned = raw.trim().replace(/[\s\-().]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) {
+    return `+${cleaned.slice(1).replace(/\D/g, '')}`;
+  }
+  const digits = cleaned.replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits) return '';
+  if (countryCode === 'custom') {
+    return `+${digits}`;
+  }
+  return `${countryCode}${digits}`;
+}
 
 export function App() {
   const [appConfig, setAppConfig] = useState<AppConfigResponse | null>(null);
   const [sessions, setSessions] = useState<DiligenceSession[]>([]);
+  const [loadingInitial, setLoadingInitial] = useState(true);
   const [selectedPersona, setSelectedPersona] =
     useState<PersonaId>('skeptical_seed_vc');
   const [ideaBrief, setIdeaBrief] = useState('');
+  const [countryCode, setCountryCode] = useState<CountryCodeValue>('+91');
   const [phoneInput, setPhoneInput] = useState('');
+  const [outboundConsent, setOutboundConsent] = useState(true);
+  const [outboundError, setOutboundError] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<DiligenceSession | null>(
     null,
   );
@@ -36,12 +71,16 @@ export function App() {
     transportToken: string;
     transportUrl: string;
   } | null>(null);
-  const [routerOpeningAudio, setRouterOpeningAudio] = useState<string | null>(null);
+  const [routerOpeningAudio, setRouterOpeningAudio] = useState<string | null>(
+    null,
+  );
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>('all');
 
   const loadData = useCallback(async () => {
+    setLoadingInitial(true);
     try {
       const [cfg, list] = await Promise.all([
         api.getConfig(),
@@ -53,6 +92,8 @@ export function App() {
       setErrorBanner(
         err instanceof Error ? err.message : 'Could not reach PitchIt backend',
       );
+    } finally {
+      setLoadingInitial(false);
     }
   }, []);
 
@@ -74,6 +115,7 @@ export function App() {
   const handleStartBrowserCall = async () => {
     setBusyAction('browser');
     setErrorBanner(null);
+    setOutboundError(null);
     setRouterOpeningAudio(null);
     try {
       const res = await api.startBrowserSession({
@@ -84,7 +126,9 @@ export function App() {
       upsertSessionInList(res.session);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : 'Unable to start browser voice call',
+        err instanceof Error
+          ? err.message
+          : 'Unable to start browser voice call',
       );
     } finally {
       setBusyAction(null);
@@ -94,6 +138,7 @@ export function App() {
   const handleStartRouterVoice = async () => {
     setBusyAction('router');
     setErrorBanner(null);
+    setOutboundError(null);
     setBrowserCreds(null);
     try {
       const res = await api.startRouterVoiceSession({
@@ -105,32 +150,63 @@ export function App() {
       upsertSessionInList(res.session);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : 'Unable to start Speko Router session',
+        err instanceof Error
+          ? err.message
+          : 'Unable to start Speko Router session',
       );
     } finally {
       setBusyAction(null);
     }
   };
 
+  const normalizedPhone = useMemo(
+    () => normalizeToE164(countryCode, phoneInput),
+    [countryCode, phoneInput],
+  );
+
+  const selectedCountryOption = useMemo(
+    () => COUNTRY_CODES.find((c) => c.value === countryCode) ?? COUNTRY_CODES[0],
+    [countryCode],
+  );
+
   const handleStartOutboundCall = async () => {
+    setOutboundError(null);
+    setErrorBanner(null);
+
     if (!phoneInput.trim()) {
-      setErrorBanner('Enter your E.164 phone number (e.g. +14155551234) to receive an outbound call.');
+      setOutboundError(
+        `Enter a phone number (e.g., ${selectedCountryOption.placeholder}) to place an outbound AI call.`,
+      );
       return;
     }
+
+    if (!E164_REGEX.test(normalizedPhone)) {
+      setOutboundError(
+        `Invalid phone number "${normalizedPhone || phoneInput.trim()}". Enter 7–15 digits in valid E.164 format (e.g., +919876543210).`,
+      );
+      return;
+    }
+
+    if (!outboundConsent) {
+      setOutboundError(
+        'Please confirm that you own or have permission to call this number.',
+      );
+      return;
+    }
+
     setBusyAction('outbound');
-    setErrorBanner(null);
     setBrowserCreds(null);
     try {
       const res = await api.startOutboundCall({
-        to: phoneInput.trim(),
+        to: normalizedPhone,
         personaId: selectedPersona,
         ideaBrief,
       });
       upsertSessionInList(res.session);
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'Outbound call failed',
-      );
+      const msg = err instanceof Error ? err.message : 'Outbound call failed';
+      setOutboundError(msg);
+      setErrorBanner(msg);
     } finally {
       setBusyAction(null);
     }
@@ -139,12 +215,16 @@ export function App() {
   const handlePrepareInbound = async () => {
     setBusyAction('prepare');
     setErrorBanner(null);
+    setOutboundError(null);
     setBrowserCreds(null);
     try {
+      const callerPhone = E164_REGEX.test(normalizedPhone)
+        ? normalizedPhone
+        : undefined;
       const res = await api.preparePhoneSession({
         personaId: selectedPersona,
         ideaBrief,
-        callerPhone: phoneInput.trim() || undefined,
+        callerPhone,
       });
       upsertSessionInList(res.session);
     } catch (err) {
@@ -163,85 +243,160 @@ export function App() {
     setTimeout(() => setCopiedPhone(false), 1800);
   };
 
-  const personaMap = new Map(
-    (appConfig?.personas ?? []).map((p) => [p.id, p]),
+  const personaMap = useMemo(
+    () => new Map((appConfig?.personas ?? []).map((p) => [p.id, p])),
+    [appConfig?.personas],
   );
 
+  const selectedPersonaInfo = personaMap.get(selectedPersona);
+
+  const filteredSessions = useMemo(() => {
+    if (verdictFilter === 'all') return sessions;
+    if (verdictFilter === 'in_progress') {
+      return sessions.filter((s) => !s.memo);
+    }
+    return sessions.filter((s) => s.memo?.verdict === verdictFilter);
+  }, [sessions, verdictFilter]);
+
   return (
-    <div className="min-h-screen bg-[#090B10] text-zinc-100">
-      {/* Top Terminal Nav */}
-      <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-[#090B10]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSession(null);
-              setBrowserCreds(null);
-            }}
-            className="flex items-center gap-2.5 text-left"
-          >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500 text-zinc-950 font-mono font-bold">
-              <Terminal className="h-4 w-4" />
-            </div>
-            <div>
-              <span className="text-sm font-bold tracking-tight text-white">
-                PITCHIT
-              </span>
-              <span className="ml-2 hidden rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-amber-400 sm:inline">
-                VC DILIGENCE HOTLINE
-              </span>
-            </div>
-          </button>
-
-          <div className="flex items-center gap-3">
-            <span
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] sm:inline-flex ${
-                appConfig?.spekoConfigured
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  appConfig?.spekoConfigured ? 'bg-emerald-400' : 'bg-amber-400'
-                }`}
-              />
-              {appConfig?.spekoConfigured
-                ? 'Speko Voice Gateway Connected'
-                : 'Demo Mode (Add SPEKO_API_KEY in .env)'}
-            </span>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
-        {errorBanner && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3">
-            <span>{errorBanner}</span>
-            <button
-              type="button"
-              onClick={() => setErrorBanner(null)}
-              className="font-mono text-rose-300 underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {/* Active Session Console or Memo Detail */}
-        {activeSession ? (
-          <div className="space-y-6">
+    <div className="min-h-screen bg-[#08090a] text-[#d0d6e0]">
+      {/* Sticky Top Navigation (1200px centered) */}
+      <header className="sticky top-0 z-20 border-b border-[#23252a] bg-[#08090a]/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between px-4 sm:px-6">
+          <div className="flex items-center gap-8">
             <button
               type="button"
               onClick={() => {
                 setActiveSession(null);
                 setBrowserCreds(null);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              className="flex items-center gap-2.5 text-left"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to War Room
+              {/* Crisp white inline SVG geometric mark */}
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-5 w-5 shrink-0"
+                fill="none"
+              >
+                <rect
+                  x="1.5"
+                  y="1.5"
+                  width="21"
+                  height="21"
+                  rx="4"
+                  stroke="#ffffff"
+                  strokeWidth="1.6"
+                />
+                <path
+                  d="M7.5 16.5V7.5h4.8c1.9 0 3.2 1.1 3.2 2.85 0 1.75-1.3 2.85-3.2 2.85H9.8v3.3H7.5Z"
+                  fill="#ffffff"
+                />
+                <circle cx="16.2" cy="15.7" r="1.4" fill="#ffffff" />
+              </svg>
+              <span className="text-[16px] font-[510] tracking-[-0.012em] text-white">
+                PitchIt
+              </span>
             </button>
+
+            {!activeSession && (
+              <nav
+                aria-label="War room sections"
+                className="hidden items-center gap-6 md:flex"
+              >
+                <a
+                  href="#evaluators"
+                  className="text-[13px] font-normal text-[#d0d6e0] transition-colors hover:text-white"
+                >
+                  Evaluators
+                </a>
+                <a
+                  href="#launchpad"
+                  className="text-[13px] font-normal text-[#d0d6e0] transition-colors hover:text-white"
+                >
+                  Launchpad
+                </a>
+                <a
+                  href="#archive"
+                  className="text-[13px] font-normal text-[#d0d6e0] transition-colors hover:text-white"
+                >
+                  Archive
+                </a>
+              </nav>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <a
+              href={activeSession ? undefined : '#launchpad'}
+              onClick={
+                activeSession
+                  ? (e) => {
+                      e.preventDefault();
+                      setActiveSession(null);
+                      setBrowserCreds(null);
+                    }
+                  : undefined
+              }
+              className="inline-flex h-8 items-center gap-2 rounded-full bg-white px-3.5 text-[12px] font-[510] text-[#08090a] transition-colors hover:bg-[#d0d6e0]"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  appConfig?.spekoConfigured ? 'bg-[#27a644]' : 'bg-[#6366f1]'
+                }`}
+              />
+              {appConfig === null
+                ? 'Connecting'
+                : appConfig.spekoConfigured
+                  ? 'Speko Gateway Live'
+                  : 'Demo Mode'}
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1200px] px-4 pb-20 pt-10 sm:px-6">
+        {errorBanner && (
+          <div
+            role="alert"
+            className="mb-6 flex items-center justify-between gap-3 rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-4 py-3 text-[13px] text-[#f69393]"
+          >
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="shrink-0 text-[12px] font-[510] text-white underline underline-offset-4"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {activeSession ? (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSession(null);
+                  setBrowserCreds(null);
+                }}
+                className="inline-flex h-9 items-center gap-2 rounded-[6px] border border-[#23252a] bg-[#0f1011] px-3.5 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to War Room
+              </button>
+
+              <span className="text-[13px] text-[#8a8f98]">
+                Session{' '}
+                <span className="font-mono text-[#d0d6e0]">
+                  #{activeSession.sessionCode}
+                </span>{' '}
+                ·{' '}
+                {personaMap.get(activeSession.personaId)?.name ??
+                  activeSession.personaId}
+              </span>
+            </div>
 
             {activeSession.status !== 'completed' && (
               <LiveCallConsole
@@ -262,241 +417,453 @@ export function App() {
             )}
           </div>
         ) : (
-          <>
-            {/* Hero Inbound Phone Hotline Banner */}
-            <section className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-gradient-to-br from-zinc-900 via-[#0C1018] to-zinc-950 p-6 sm:p-8 shadow-2xl">
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
-                <div className="lg:col-span-7 space-y-3">
-                  <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-[11px] font-medium text-amber-300">
-                    <Sparkles className="h-3 w-3" />
-                    24/7 Adversarial Pitch &amp; Accelerator Diligence
-                  </div>
-                  <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-                    Call the hotline. Pitch your startup. Get roasted, researched &amp; funded.
-                  </h1>
-                  <p className="max-w-2xl text-sm leading-relaxed text-zinc-300">
-                    Dial straight in cold—or pick an investor persona below. Mid-call, our voice AI searches real-world competitors, matches top accelerators &amp; angel archetypes, and delivers a shareable Investment Memo the moment you hang up.
-                  </p>
-                </div>
+          <div className="space-y-14">
+            {/* Hero Masthead */}
+            <section className="animate-enter space-y-5 pt-2">
+              <div className="inline-flex items-center gap-2 rounded-[4px] border border-[#23252a] bg-[#0f1011] px-2.5 py-1 text-[12px] text-[#8a8f98]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#27a644]" />
+                <span>24/7 Voice AI VC &amp; Accelerator Diligence Hotline</span>
+              </div>
 
-                <div className="lg:col-span-5">
-                  <div className="rounded-2xl border border-amber-500/40 bg-zinc-950/90 p-5 shadow-lg">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-[11px] uppercase tracking-wider text-amber-400">
-                        Inbound Hotline (Cold-Call Ready)
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400">
-                        <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                        LIVE LINE
-                      </span>
-                    </div>
+              <h1 className="max-w-4xl text-[44px] font-[510] leading-[1.06] tracking-[-0.022em] text-white sm:text-[58px]">
+                Call the hotline. Pitch your startup. Leave with an Investment
+                Memo.
+              </h1>
 
-                    <div className="mt-3 flex items-center justify-between gap-2">
-                      {appConfig?.hotlinePhoneNumber ? (
-                        <a
-                          href={`tel:${appConfig.hotlinePhoneNumber}`}
-                          className="font-mono text-2xl font-bold tracking-tight text-white hover:text-amber-300 sm:text-3xl"
-                        >
-                          {appConfig.hotlinePhoneNumber}
-                        </a>
-                      ) : (
-                        <span className="font-mono text-lg font-semibold text-zinc-400">
-                          Set SPEKO_PHONE_NUMBER in .env
-                        </span>
-                      )}
+              <p className="max-w-2xl text-[15px] leading-relaxed tracking-[-0.011em] text-[#8a8f98] sm:text-[17px]">
+                Dial straight in cold or brief an investor partner below.
+                Mid-call, Speko searches real-world competitors, matches
+                accelerators and angel archetypes, and writes a verdict
+                scorecard when you hang up.
+              </p>
 
-                      {appConfig?.hotlinePhoneNumber && (
-                        <button
-                          type="button"
-                          onClick={copyHotline}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
-                        >
-                          {copiedPhone ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          {copiedPhone ? 'Copied' : 'Copy'}
-                        </button>
-                      )}
-                    </div>
-
-                    <p className="mt-2.5 text-xs text-zinc-400 leading-relaxed">
-                      Dial directly for cold-call mode, or brief the partner below before triggering a browser call or callback.
-                    </p>
-                  </div>
-                </div>
+              <div className="flex flex-wrap items-center gap-6 pt-1">
+                <a
+                  href="#launchpad"
+                  className="inline-flex items-center gap-2 text-[14px] font-[510] text-[#d0d6e0] transition-colors hover:text-white"
+                >
+                  <span>Open Call Launchpad</span>
+                  <ArrowRight className="h-4 w-4" />
+                </a>
+                <a
+                  href="#archive"
+                  className="inline-flex items-center gap-2 text-[14px] font-[510] text-[#8a8f98] transition-colors hover:text-[#d0d6e0]"
+                >
+                  <span>Inspect Sample Memos</span>
+                  <ArrowRight className="h-4 w-4" />
+                </a>
               </div>
             </section>
 
-            {/* Step 1: 5 Persona Selector */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  1 · Choose Your Evaluator Persona (VCs, Accelerators &amp; Angels)
+            {/* Step 01 · Evaluator Personas */}
+            <section id="evaluators" className="space-y-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
+                  Choose an Evaluator Desk
                 </h2>
+                <span className="text-[13px] text-[#8a8f98]">
+                  Seed VCs, Accelerators &amp; Operator Angels
+                </span>
               </div>
               <PersonaSelector
                 personas={appConfig?.personas ?? []}
                 selectedId={selectedPersona}
                 onSelect={setSelectedPersona}
+                loading={loadingInitial}
               />
             </section>
 
-            {/* Step 2: Idea Brief & Call Launchpad */}
-            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                2 · Brief the Partner &amp; Launch Diligence Call
-              </h2>
+            {/* Step 02 · Launchpad Console with Subtle Mist Floor Gradient */}
+            <section id="launchpad" className="relative">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-x-6 -bottom-6 top-10 -z-10 bg-[radial-gradient(ellipse_80%_60%_at_50%_100%,rgba(208,214,224,0.06),transparent_70%)]"
+              />
 
-              <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
-                <div className="lg:col-span-7 space-y-2">
-                  <label className="block text-xs font-medium text-zinc-300">
-                    Startup / Product Idea (optional — leave blank for Cold-Call Mode)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={ideaBrief}
-                    onChange={(e) => setIdeaBrief(e.target.value)}
-                    placeholder="e.g., Autonomous freight-damage claims recovery for mid-market 3PL warehouses. We take 22% of recovered claims and already have 3 paid pilots..."
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500/60 focus:outline-none"
-                  />
-                </div>
+              <div className="rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a]">
+                {/* Top Strip: Routing Desk + Inbound Hotline */}
+                <div className="flex flex-col gap-4 border-b border-[#23252a] pb-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
+                      Brief the Partner &amp; Launch Call
+                    </h2>
+                    <p className="mt-1 text-[13px] text-[#8a8f98]">
+                      Active desk:{' '}
+                      <span className="text-[#d0d6e0]">
+                        {selectedPersonaInfo?.name ?? 'Skeptical Seed VC'}
+                      </span>
+                    </p>
+                  </div>
 
-                <div className="lg:col-span-5 flex flex-col justify-between gap-4 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4">
-                  <div className="space-y-3">
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={handleStartBrowserCall}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/15 transition hover:bg-amber-400 disabled:opacity-60"
-                    >
-                      <Mic className="h-4 w-4" />
-                      {busyAction === 'browser'
-                        ? 'Connecting Browser Voice...'
-                        : 'Launch Live Browser Call (WebRTC)'}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={handleStartRouterVoice}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-2.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-                      {busyAction === 'router'
-                        ? 'Initializing Speko Router...'
-                        : 'Launch Router Audio Pipeline (STT → LLM → TTS)'}
-                    </button>
-
-                    <div className="border-t border-zinc-800 pt-3">
-                      <label className="block font-mono text-[11px] uppercase text-zinc-400">
-                        Or Phone Callback / Session Code (E.164)
-                      </label>
-                      <div className="mt-2 flex gap-2">
-                        <input
-                          type="tel"
-                          value={phoneInput}
-                          onChange={(e) => setPhoneInput(e.target.value)}
-                          placeholder="+14155551234"
-                          className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500/60 focus:outline-none"
-                        />
+                  {/* Inbound Cold-Call Line Inline Readout */}
+                  <div className="flex flex-wrap items-center gap-3 rounded-[6px] bg-[#161718] px-4 py-2.5 shadow-[inset_0_0_0_1px_#23252a]">
+                    <span className="flex items-center gap-1.5 text-[12px] text-[#8a8f98]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
+                      Inbound Line
+                    </span>
+                    {appConfig?.hotlinePhoneNumber ? (
+                      <>
+                        <a
+                          href={`tel:${appConfig.hotlinePhoneNumber}`}
+                          className="font-mono text-[14px] tabular-nums text-white transition-colors hover:text-[#d0d6e0]"
+                        >
+                          {appConfig.hotlinePhoneNumber}
+                        </a>
                         <button
                           type="button"
-                          disabled={busyAction !== null}
-                          onClick={handleStartOutboundCall}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-700 disabled:opacity-60"
+                          onClick={copyHotline}
+                          className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-[#23252a] bg-[#0f1011] px-2 text-[11px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white"
                         >
-                          <PhoneCall className="h-3.5 w-3.5 text-emerald-400" />
-                          Call Me
+                          {copiedPhone ? (
+                            <Check className="h-3 w-3 text-[#27a644]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedPhone ? 'Copied' : 'Copy'}
                         </button>
+                      </>
+                    ) : (
+                      <span className="font-mono text-[12px] text-[#8a8f98]">
+                        Set SPEKO_PHONE_NUMBER in .env
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Launchpad Workspace Grid */}
+                <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+                  <div className="flex flex-col justify-between space-y-2 lg:col-span-7">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="idea-brief-input"
+                          className="block text-[13px] font-[510] text-[#d0d6e0]"
+                        >
+                          Startup / Product Idea (optional — leave blank for
+                          Cold-Call Mode)
+                        </label>
+                        {ideaBrief.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setIdeaBrief('')}
+                            className="text-[12px] font-[510] text-[#8a8f98] hover:text-white"
+                          >
+                            Clear for Cold-Call
+                          </button>
+                        )}
                       </div>
+                      <textarea
+                        id="idea-brief-input"
+                        rows={6}
+                        maxLength={2000}
+                        value={ideaBrief}
+                        onChange={(e) => setIdeaBrief(e.target.value)}
+                        placeholder="e.g., Autonomous freight-damage claims recovery for mid-market 3PL warehouses. We take 22% of recovered claims and already have 3 paid pilots..."
+                        className="mt-2 w-full rounded-[6px] border border-white/[0.08] bg-white/[0.02] p-3.5 text-[14px] leading-relaxed text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[12px] text-[#8a8f98]">
+                      <span>
+                        {ideaBrief.trim()
+                          ? 'Briefed mode: partner opens on your specifics'
+                          : 'Cold-call mode: partner interrogates you from scratch'}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {ideaBrief.length} / 2000
+                      </span>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={handlePrepareInbound}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                    Pre-Load Brief &amp; Get Inbound Session Code
-                  </button>
+                  <div className="flex flex-col justify-between gap-5 border-t border-[#23252a] pt-5 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                    <div className="space-y-2">
+                      {/* Single Acid-Lime Primary CTA */}
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={handleStartBrowserCall}
+                        className="flex w-full items-center justify-center gap-2 rounded-[6px] bg-[#e4f222] px-4 py-2.5 text-[14px] font-[510] text-[#08090a] shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_1px_2px_rgba(0,0,0,0.4)] transition-colors hover:bg-[#ecf74f] disabled:opacity-60"
+                      >
+                        <Mic className="h-4 w-4" />
+                        {busyAction === 'browser'
+                          ? 'Connecting Browser Voice...'
+                          : 'Launch Live Browser Call'}
+                      </button>
+
+                      {/* Neutral Ghost / Outline Secondary Action */}
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={handleStartRouterVoice}
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-[6px] border border-[#23252a] bg-[#161718] px-4 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white disabled:opacity-60"
+                      >
+                        <Radio className="h-3.5 w-3.5 text-[#02b8cc]" />
+                        {busyAction === 'router'
+                          ? 'Initializing Speko Router...'
+                          : 'Launch Router Audio Pipeline'}
+                      </button>
+                    </div>
+
+                    <div className="space-y-3 border-t border-[#23252a] pt-4">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="phone-callback-input"
+                            className="block text-[12px] font-[510] text-[#d0d6e0]"
+                          >
+                            OUTBOUND AI CALL — CALL ME OR ANY NUMBER
+                          </label>
+                          {normalizedPhone &&
+                            E164_REGEX.test(normalizedPhone) && (
+                              <span className="font-mono text-[11px] tabular-nums text-[#5cd879]">
+                                {normalizedPhone}
+                              </span>
+                            )}
+                        </div>
+
+                        <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                          <select
+                            id="country-code-select"
+                            aria-label="Country dialing code"
+                            value={countryCode}
+                            onChange={(e) => {
+                              setCountryCode(e.target.value as CountryCodeValue);
+                              setOutboundError(null);
+                            }}
+                            className="h-10 shrink-0 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-2.5 font-mono text-[12px] text-white focus:border-[#d0d6e0] focus:outline-none"
+                          >
+                            {COUNTRY_CODES.map((c) => (
+                              <option
+                                key={c.value}
+                                value={c.value}
+                                className="bg-[#0f1011] text-white"
+                              >
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <input
+                            id="phone-callback-input"
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="off"
+                            value={phoneInput}
+                            onChange={(e) => {
+                              setPhoneInput(e.target.value);
+                              if (outboundError) setOutboundError(null);
+                            }}
+                            placeholder={selectedCountryOption.placeholder}
+                            aria-invalid={Boolean(outboundError)}
+                            aria-describedby={
+                              outboundError ? 'outbound-phone-error' : undefined
+                            }
+                            className="h-10 min-w-0 flex-1 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-3 font-mono text-[12px] text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
+                          />
+
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={handleStartOutboundCall}
+                            className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[6px] border px-3.5 text-[13px] font-[510] transition-colors disabled:opacity-60 ${
+                              outboundConsent
+                                ? 'border-[#23252a] bg-[#161718] text-[#d0d6e0] hover:border-[#383b3f] hover:text-white'
+                                : 'border-[#23252a] bg-transparent text-[#8a8f98]'
+                            }`}
+                          >
+                            {busyAction === 'outbound' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <PhoneCall className="h-3.5 w-3.5 text-[#27a644]" />
+                            )}
+                            {busyAction === 'outbound'
+                              ? 'Dialing...'
+                              : 'Call Number Now'}
+                          </button>
+                        </div>
+
+                        <label className="mt-2.5 flex cursor-pointer items-start gap-2 text-[12px] text-[#8a8f98]">
+                          <input
+                            id="outbound-consent-checkbox"
+                            type="checkbox"
+                            checked={outboundConsent}
+                            onChange={(e) => {
+                              setOutboundConsent(e.target.checked);
+                              if (outboundError) setOutboundError(null);
+                            }}
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#27a644]"
+                          />
+                          <span>
+                            I confirm I own or have permission to call this
+                            number.
+                          </span>
+                        </label>
+
+                        {outboundError && (
+                          <p
+                            id="outbound-phone-error"
+                            role="alert"
+                            className="mt-2 rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-3 py-2 text-[12px] leading-relaxed text-[#f69393]"
+                          >
+                            {outboundError}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={handlePrepareInbound}
+                        className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[6px] border border-[#23252a] bg-transparent px-3 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:bg-[#161718] hover:text-white disabled:opacity-60"
+                      >
+                        <KeyRound className="h-3.5 w-3.5 text-[#8a8f98]" />
+                        {busyAction === 'prepare'
+                          ? 'Preparing Session Code...'
+                          : 'Pre-Load Brief & Get Session Code'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </section>
 
-            {/* Recent Public & Demo Diligence Memos */}
-            <section className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Recent Diligence Memos &amp; War Room Feed
-                </h2>
-                <span className="font-mono text-[11px] text-zinc-500">
-                  Click any memo to inspect full scorecard &amp; transcript
-                </span>
+            {/* Step 03 · Diligence Memos & Archive */}
+            <section id="archive" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23252a] pb-4">
+                <div>
+                  <h2 className="text-[20px] font-[510] tracking-[-0.012em] text-white">
+                    Diligence Memos &amp; Archive
+                  </h2>
+                  <p className="mt-1 text-[13px] text-[#8a8f98]">
+                    Select a session to inspect its scorecard, competitor gaps,
+                    and Speko Router trace table.
+                  </p>
+                </div>
+
+                <div
+                  role="tablist"
+                  aria-label="Filter memos by verdict"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { key: 'all', label: 'All' },
+                      { key: 'Term Sheet / Accept', label: 'Term Sheet' },
+                      { key: 'Follow-Up Interview', label: 'Follow-Up' },
+                      { key: 'Hard Pass', label: 'Hard Pass' },
+                    ] as Array<{ key: VerdictFilter; label: string }>
+                  ).map((tab) => {
+                    const active = verdictFilter === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setVerdictFilter(tab.key)}
+                        className={`rounded-[6px] px-3 py-1.5 text-[12px] font-[510] transition-colors ${
+                          active
+                            ? 'bg-white text-[#08090a]'
+                            : 'bg-[#0f1011] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a] hover:text-[#d0d6e0]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {sessions.map((s) => {
-                  const p = personaMap.get(s.personaId);
-                  const verdict = s.memo?.verdict ?? s.status;
-                  const score = s.memo?.convictionScore;
-
-                  const badgeClass =
-                    verdict === 'Term Sheet / Accept'
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : verdict === 'Hard Pass'
-                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                        : 'border-amber-500/40 bg-amber-500/15 text-amber-300';
-
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        setBrowserCreds(null);
-                        setActiveSession(s);
-                      }}
-                      className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/40 p-5 text-left transition hover:border-zinc-700 hover:bg-zinc-900"
+              {loadingInitial && sessions.length === 0 ? (
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
+                  {Array.from({ length: 3 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-44 rounded-[12px] bg-[#0f1011] p-6 shadow-[inset_0_0_0_1px_#23252a] animate-pulse"
                     >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${badgeClass}`}
-                          >
-                            {verdict}
-                          </span>
-                          {score !== undefined && (
-                            <span className="font-mono text-sm font-bold text-zinc-100">
-                              {score}/100
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="mt-3 text-base font-semibold text-white">
-                          {s.memo?.startupName ?? `Session #${s.sessionCode}`}
-                        </h3>
-                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400">
-                          {s.memo?.oneLiner || s.ideaBrief || 'Cold inbound pitch session'}
-                        </p>
-                      </div>
+                      <div className="h-4 w-24 rounded-[4px] bg-[#161718]" />
+                      <div className="mt-4 h-5 w-44 rounded-[4px] bg-[#161718]" />
+                      <div className="mt-2 h-3 w-full rounded-[4px] bg-[#161718]" />
+                    </div>
+                  ))}
+                </div>
+              ) : filteredSessions.length === 0 ? (
+                <div className="rounded-[12px] bg-[#0f1011] p-8 text-center shadow-[inset_0_0_0_1px_#23252a]">
+                  <p className="text-[14px] font-[510] text-white">
+                    No diligence sessions match this filter
+                  </p>
+                  <p className="mt-1 text-[13px] text-[#8a8f98]">
+                    Switch filters above or launch a live voice session to
+                    generate a new Investment Memo.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
+                  {filteredSessions.map((s) => {
+                    const p = personaMap.get(s.personaId);
+                    const verdict = s.memo?.verdict ?? s.status;
+                    const score = s.memo?.convictionScore;
 
-                      <div className="mt-4 flex items-center justify-between border-t border-zinc-800/80 pt-3 font-mono text-[11px] text-zinc-500">
-                        <span className="flex items-center gap-1">
-                          <PhoneIncoming className="h-3 w-3" />
-                          {p?.name ?? s.personaId}
-                        </span>
-                        <span>
-                          {s.memo?.recommendedFundingPath.primaryPath ?? s.channel}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                    const badgeClass =
+                      verdict === 'Term Sheet / Accept'
+                        ? 'border-[#27a644]/40 bg-[#27a644]/10 text-[#5cd879]'
+                        : verdict === 'Hard Pass'
+                          ? 'border-[#eb5757]/40 bg-[#eb5757]/10 text-[#f69393]'
+                          : verdict === 'Follow-Up Interview'
+                            ? 'border-[#6366f1]/40 bg-[#6366f1]/10 text-[#a5b4fc]'
+                            : 'border-[#23252a] bg-[#161718] text-[#8a8f98]';
+
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setBrowserCreds(null);
+                          setActiveSession(s);
+                        }}
+                        className="group flex flex-col justify-between rounded-[12px] bg-[#0f1011] p-6 text-left shadow-[inset_0_0_0_1px_#23252a] transition-colors hover:bg-[#161718] hover:shadow-[inset_0_0_0_1px_#383b3f]"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-[510] ${badgeClass}`}
+                            >
+                              {verdict}
+                            </span>
+                            {score !== undefined && (
+                              <span className="font-mono text-[13px] tabular-nums text-white">
+                                {score}
+                                <span className="text-[#8a8f98]">/100</span>
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="mt-3.5 text-[15px] font-[510] tracking-[-0.011em] text-white">
+                            {s.memo?.startupName ??
+                              `Session #${s.sessionCode}`}
+                          </h3>
+                          <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-[#8a8f98]">
+                            {s.memo?.oneLiner ||
+                              s.ideaBrief ||
+                              'Cold inbound pitch session'}
+                          </p>
+                        </div>
+
+                        <div className="mt-5 flex items-center justify-between border-t border-[#23252a] pt-3 text-[12px] text-[#8a8f98]">
+                          <span className="flex items-center gap-1.5">
+                            <PhoneIncoming className="h-3 w-3 text-[#d0d6e0]" />
+                            {p?.name ?? s.personaId}
+                          </span>
+                          <span>
+                            {s.memo?.recommendedFundingPath.primaryPath ??
+                              s.channel}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
-          </>
+          </div>
         )}
       </main>
     </div>

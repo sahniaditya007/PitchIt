@@ -1,28 +1,125 @@
 @import "tailwindcss";
 
+:root {
+  /* Linear "Midnight Precision Instrument" Tokens */
+  --color-void: #08090a;
+  --color-carbon: #0f1011;
+  --color-obsidian: #161718;
+  --color-graphite: #23252a;
+  --color-smoke: #383b3f;
+
+  --color-paper: #ffffff;
+  --color-mist: #d0d6e0;
+  --color-fog: #8a8f98;
+  --color-ash: #62666d;
+
+  --color-acid-lime: #e4f222;
+  --color-pulse-green: #27a644;
+  --color-coral-red: #eb5757;
+  --color-signal-teal: #02b8cc;
+  --color-iris-violet: #6366f1;
+  --color-lavender: #8b5cf6;
+
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-berkeley-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-card: 12px;
+  --radius-control: 6px;
+  --radius-badge: 4px;
+  --radius-pill: 9999px;
+
+  --ease-linear: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 @layer base {
-  body {
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    background-color: #090b10;
-    color: #f4f4f5;
+  html {
+    background-color: var(--color-void);
+    color: var(--color-mist);
+    font-family: var(--font-sans);
+    scroll-behavior: auto;
   }
 
-  code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  body {
+    background-color: var(--color-void);
+    color: var(--color-mist);
+    font-family: var(--font-sans);
+    font-weight: 400;
+    font-feature-settings: "cv01" on, "ss03" on, "zero" on;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-berkeley-mono);
+    font-weight: 400;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--color-mist);
+    outline-offset: 2px;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  select:-webkit-autofill,
+  textarea:-webkit-autofill {
+    -webkit-text-fill-color: #ffffff;
+    -webkit-box-shadow: 0 0 0 1000px #0f1011 inset;
+    box-shadow: 0 0 0 1000px #0f1011 inset;
+    caret-color: #ffffff;
+    transition: background-color 5000s ease-in-out 0s;
   }
 }
 
-@keyframes pulse-ring {
-  0%, 100% {
-    opacity: 0.45;
-    transform: scale(0.98);
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hairline-card {
+  background-color: var(--color-carbon);
+  border-radius: var(--radius-card);
+  box-shadow: rgb(35, 37, 42) 0px 0px 0px 1px inset;
+}
+
+.hairline-panel {
+  background-color: var(--color-obsidian);
+  border-radius: var(--radius-control);
+  box-shadow: rgb(35, 37, 42) 0px 0px 0px 1px inset;
+}
+
+@keyframes linear-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: linear-enter 320ms var(--ease-linear) both;
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
   }
   50% {
-    opacity: 1;
-    transform: scale(1.03);
+    opacity: 0.35;
   }
 }
 
-.animate-pulse-ring {
-  animation: pulse-ring 1.8s ease-in-out infinite;
+.animate-live-dot {
+  animation: pulse-live 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-enter,
+  .animate-live-dot {
+    animation: none !important;
+  }
 }

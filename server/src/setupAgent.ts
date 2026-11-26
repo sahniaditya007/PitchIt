@@ -2,6 +2,19 @@ import crypto from 'node:crypto';
 import { config, isSpekoConfigured } from './config.js';
 import { getPersona } from './personas.js';
 import { getSpekoClient } from './spekoClient.js';
+import {
+  checkPublicTunnelReachability,
+  validatePublicBaseUrlFormat,
+} from './utils/tunnelHealth.js';
+
+const WEBHOOK_NAME = 'PitchIt Diligence Lifecycle';
+const WEBHOOK_EVENTS = [
+  'call.pre_call',
+  'call.status',
+  'call.report',
+  'call.analysis',
+  'call.recording',
+] as const;
 
 async function main() {
   if (!isSpekoConfigured()) {
@@ -74,14 +87,38 @@ async function main() {
 
   console.log(`\n-> Add to .env:\nSPEKO_AGENT_ID=${agentId}\n`);
 
-  const hasHttpsPublicUrl = config.publicBaseUrl.startsWith('https://');
-  if (!hasHttpsPublicUrl) {
+  const formatCheck = validatePublicBaseUrlFormat(config.publicBaseUrl);
+  if (!formatCheck.valid) {
     console.warn(
-      'NOTE: PUBLIC_BASE_URL is not an https:// URL. Skipping webhook tool & workspace webhook registration.\n' +
-        'Expose port 3001 with ngrok/cloudflared, set PUBLIC_BASE_URL=https://..., and re-run `npm run setup:agent`.',
+      `NOTE: ${formatCheck.detail} Skipping webhook tool & workspace webhook registration.\n` +
+        'Start the backend on port 3001, run `cloudflared tunnel --url http://127.0.0.1:3001`, ' +
+        'set PUBLIC_BASE_URL=https://..., and re-run `npm run setup:agent`.',
     );
     return;
   }
+
+  if (formatCheck.isEphemeralQuickTunnel) {
+    console.warn(
+      '\nWARNING: PUBLIC_BASE_URL uses an ephemeral Cloudflare Quick Tunnel (*.trycloudflare.com).\n' +
+        'These hostnames rotate every time `cloudflared` restarts (causing ENOTFOUND / PRE_CALL_WEBHOOK_FAILED).\n' +
+        'Keep that `cloudflared` terminal open for your entire demo, or update PUBLIC_BASE_URL and re-run `npm run setup:agent` after any restart.\n',
+    );
+  }
+
+  const reachability = await checkPublicTunnelReachability(config.publicBaseUrl, 4000);
+  if (!reachability.ok) {
+    console.error(
+      `ERROR: ${reachability.detail}\n` +
+        'Refusing to register an unreachable tunnel URL on Speko.\n' +
+        'Fix order:\n' +
+        '  1. Start the PitchIt backend on port 3001 (`npm run dev` or `npm start`).\n' +
+        '  2. Run `cloudflared tunnel --url http://127.0.0.1:3001` and copy the fresh `https://...trycloudflare.com` URL.\n' +
+        '  3. Update PUBLIC_BASE_URL in `.env`.\n' +
+        '  4. Re-run `npm run setup:agent`.',
+    );
+    process.exit(1);
+  }
+  console.log(`Verified live tunnel reachability: ${reachability.detail}`);
 
   const toolSecret =
     config.spekoToolSecret || crypto.randomBytes(24).toString('hex');
@@ -172,26 +209,44 @@ async function main() {
     }
   }
 
-  // Register or update workspace lifecycle webhook
+  // Register or update workspace lifecycle webhook, replacing stale tunnel URLs in-place
   const webhookUrl = `${config.publicBaseUrl}/api/webhooks/speko`;
   const existingWebhooks = await speko.webhooks.list();
-  const matchedWebhook = existingWebhooks.find((w) => w.url === webhookUrl);
+  const pitchitWebhooks = existingWebhooks.filter(
+    (w) =>
+      w.url === webhookUrl ||
+      w.name === WEBHOOK_NAME ||
+      (w.url.endsWith('/api/webhooks/speko') && w.agentIds.includes(agentId)),
+  );
+  const primaryWebhook =
+    pitchitWebhooks.find((w) => w.url === webhookUrl) ?? pitchitWebhooks[0];
   const webhookSecret = config.spekoWebhookSecret || toolSecret;
 
-  if (matchedWebhook) {
-    await speko.webhooks.update(matchedWebhook.id, {
-      events: ['call.pre_call', 'call.status', 'call.report', 'call.analysis', 'call.recording'],
+  if (primaryWebhook) {
+    await speko.webhooks.update(primaryWebhook.id, {
+      name: WEBHOOK_NAME,
+      url: webhookUrl,
+      events: [...WEBHOOK_EVENTS],
       allAgents: false,
       agentIds: [agentId],
       signingSecretSource: 'custom',
       signingSecret: webhookSecret,
+      timeoutMs: 4000,
     });
     console.log(`Updated workspace webhook: ${webhookUrl}`);
+
+    // Remove any stale duplicate PitchIt webhooks pointing to dead quick-tunnel hostnames
+    for (const stale of pitchitWebhooks) {
+      if (stale.id !== primaryWebhook.id) {
+        await speko.webhooks.delete(stale.id);
+        console.log(`Removed stale duplicate webhook: ${stale.url} (${stale.id})`);
+      }
+    }
   } else {
     await speko.webhooks.create({
-      name: 'PitchIt Diligence Lifecycle',
+      name: WEBHOOK_NAME,
       url: webhookUrl,
-      events: ['call.pre_call', 'call.status', 'call.report', 'call.analysis', 'call.recording'],
+      events: [...WEBHOOK_EVENTS],
       allAgents: false,
       agentIds: [agentId],
       signingSecretSource: 'custom',

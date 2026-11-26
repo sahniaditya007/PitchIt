@@ -9,6 +9,7 @@ import { routerApiRouter } from './routes/router.js';
 import { sessionsRouter } from './routes/sessions.js';
 import { toolsRouter } from './routes/tools.js';
 import { webhooksRouter } from './routes/webhooks.js';
+import { logTunnelStartupDiagnostics } from './utils/tunnelHealth.js';
 import type { RequestWithRawBody } from './utils/webhookAuth.js';
 
 export function createApp() {
@@ -59,5 +60,6 @@ if (isMain) {
   const app = createApp();
   app.listen(config.port, () => {
     console.log(`PitchIt API listening on http://localhost:${config.port}`);
+    logTunnelStartupDiagnostics(config.publicBaseUrl);
   });
 }

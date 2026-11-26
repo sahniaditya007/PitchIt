@@ -6,6 +6,7 @@ import {
   type ConversationStatus,
 } from '@spekoai/client';
 import {
+  AlertCircle,
   Loader2,
   Mic,
   MicOff,
@@ -35,11 +36,11 @@ interface Props {
   onSessionUpdate: (updated: DiligenceSession) => void;
 }
 
-const STATUS_STEPS: Array<{ key: CallStatus; label: string }> = [
-  { key: 'ringing', label: 'Ringing' },
-  { key: 'in_diligence', label: 'In Diligence' },
-  { key: 'generating_memo', label: 'Generating Memo' },
-  { key: 'completed', label: 'Memo Ready' },
+const STATUS_STEPS: Array<{ key: CallStatus; code: string; label: string }> = [
+  { key: 'ringing', code: '01', label: 'Ringing' },
+  { key: 'in_diligence', code: '02', label: 'In Diligence' },
+  { key: 'generating_memo', code: '03', label: 'Generating Memo' },
+  { key: 'completed', code: '04', label: 'Memo Ready' },
 ];
 
 export function LiveCallConsole({
@@ -54,6 +55,7 @@ export function LiveCallConsole({
   const recorderRef = useRef<BrowserWavRecorder | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptRef = useRef<ConversationMessage[]>([]);
+  const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const startedAtRef = useRef<number>(Date.now());
 
   const [rtcStatus, setRtcStatus] = useState<ConversationStatus>('connecting');
@@ -86,7 +88,6 @@ export function LiveCallConsole({
     }
   }, [session.id, session.channel, initialRouterAudioBase64]);
 
-  // Connect @spekoai/client VoiceConversation when browser credentials are supplied
   useEffect(() => {
     if (!browserCredentials || session.channel !== 'browser') return;
     let cancelled = false;
@@ -131,7 +132,9 @@ export function LiveCallConsole({
         if (!cancelled) {
           setRtcStatus('disconnected');
           setErrorMsg(
-            err instanceof Error ? err.message : 'Could not connect microphone/voice stream.',
+            err instanceof Error
+              ? err.message
+              : 'Could not connect microphone/voice stream.',
           );
         }
       });
@@ -145,7 +148,6 @@ export function LiveCallConsole({
     };
   }, [browserCredentials, session.channel]);
 
-  // Call timer
   useEffect(() => {
     if (session.status === 'completed' || session.status === 'failed') return;
     const id = window.setInterval(() => {
@@ -154,7 +156,6 @@ export function LiveCallConsole({
     return () => window.clearInterval(id);
   }, [session.status]);
 
-  // Poll backend status + Speko sync fallback while call is live or generating memo
   useEffect(() => {
     if (
       session.status === 'completed' ||
@@ -175,7 +176,22 @@ export function LiveCallConsole({
       }
     }, 2800);
     return () => window.clearInterval(id);
-  }, [session.id, session.status, session.spekoSessionId, session.channel, onSessionUpdate]);
+  }, [
+    session.id,
+    session.status,
+    session.spekoSessionId,
+    session.channel,
+    onSessionUpdate,
+  ]);
+
+  const displayedLines = liveLines.length > 0 ? liveLines : session.transcript;
+
+  useEffect(() => {
+    const el = transcriptScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [displayedLines.length]);
 
   const handleToggleRouterRecording = async () => {
     if (sendingRouterTurn) return;
@@ -187,7 +203,9 @@ export function LiveCallConsole({
         recorderRef.current = rec;
         setRecordingTurn(true);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Microphone access denied');
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Microphone access denied',
+        );
       }
       return;
     }
@@ -205,7 +223,9 @@ export function LiveCallConsole({
       onSessionUpdate(res.session);
       playBase64Wav(res.audioWavBase64);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Router voice turn failed');
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Router voice turn failed',
+      );
     } finally {
       setSendingRouterTurn(false);
     }
@@ -219,8 +239,11 @@ export function LiveCallConsole({
   };
 
   const handleUnblockAudio = async () => {
-    if (!convRef.current) return;
-    await convRef.current.startAudioPlayback();
+    if (convRef.current) {
+      await convRef.current.startAudioPlayback();
+    } else if (audioRef.current) {
+      await audioRef.current.play().catch(() => {});
+    }
     setAudioBlocked(false);
   };
 
@@ -261,7 +284,7 @@ export function LiveCallConsole({
         audioRef.current.pause();
       }
       const mapped =
-        session.channel === 'router_voice'
+        session.channel === 'router_voice' || transcriptRef.current.length === 0
           ? session.transcript.map((m) => ({
               id: m.id,
               source: m.source,
@@ -279,7 +302,9 @@ export function LiveCallConsole({
       });
       onSessionUpdate(res.session);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to finalize memo');
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to finalize memo',
+      );
     } finally {
       setFinalizing(false);
     }
@@ -308,50 +333,64 @@ export function LiveCallConsole({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const isLive = session.status !== 'completed' && session.status !== 'failed';
+
   return (
-    <div className="rounded-2xl border border-zinc-800 bg-zinc-950/90 p-5 shadow-2xl">
-      {/* Top status bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/90 pb-4">
+    <section
+      aria-label="Live Call Console"
+      className="animate-enter rounded-[12px] bg-[#0f1011] shadow-[inset_0_0_0_1px_#23252a]"
+    >
+      {/* Top Issue / Agent Inspection Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#23252a] px-6 py-4">
         <div className="flex items-center gap-3">
-          <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30">
-            <Radio className="h-5 w-5 animate-pulse" />
+          <div className="flex h-9 w-9 items-center justify-center rounded-[6px] bg-[#161718] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
+            <Radio className="h-4 w-4 text-[#02b8cc]" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold text-zinc-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[15px] font-[510] tracking-[-0.011em] text-white">
                 {persona?.name ?? 'Investor Diligence'}
+              </h2>
+              <span className="rounded-[4px] bg-[#161718] px-2 py-0.5 font-mono text-[11px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
+                #{session.sessionCode}
               </span>
-              <span className="rounded bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-amber-300 border border-zinc-800">
-                CODE: {session.sessionCode}
-              </span>
+              {isLive && (
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#27a644]/40 bg-[#27a644]/10 px-2 py-0.5 text-[11px] font-[510] text-[#5cd879]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#27a644] animate-live-dot" />
+                  Live
+                </span>
+              )}
             </div>
-            <p className="font-mono text-xs text-zinc-400">
+            <p className="mt-0.5 text-[12px] text-[#8a8f98]">
               {session.channel === 'browser'
-                ? `Browser WebRTC · ${rtcStatus.toUpperCase()} · ${mode === 'speaking' ? 'INVESTOR SPEAKING' : 'LISTENING'}`
+                ? `Browser WebRTC · ${rtcStatus} · ${
+                    mode === 'speaking' ? 'Investor speaking' : 'Listening'
+                  }`
                 : session.channel === 'router_voice'
-                  ? `Speko Router Pipeline (STT → LLM + Tools → TTS)`
+                  ? 'Speko Router Pipeline (STT → LLM + Tools → TTS)'
                   : session.channel === 'phone_outbound'
-                    ? `Outbound PSTN → ${session.callerPhone}`
+                    ? `Outbound PSTN → ${session.callerPhone ?? 'Caller'}`
                     : `Inbound Hotline · Dial ${hotlinePhoneNumber ?? 'your Speko number'}`}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-sm font-semibold text-zinc-200 tabular-nums">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="rounded-[6px] bg-[#161718] px-3 py-1.5 font-mono text-[13px] tabular-nums text-white shadow-[inset_0_0_0_1px_#23252a]">
             {formatDuration(elapsed)}
-          </span>
+          </div>
+
           {session.channel === 'router_voice' ? (
             <>
               <button
                 type="button"
                 disabled={sendingRouterTurn}
                 onClick={handleToggleRouterRecording}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex h-9 items-center gap-1.5 rounded-[6px] px-3.5 text-[13px] font-[510] transition-colors disabled:opacity-60 ${
                   recordingTurn
-                    ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
-                    : 'border-amber-500/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                } disabled:opacity-60`}
+                    ? 'bg-[#eb5757] text-white'
+                    : 'bg-[#e4f222] text-[#08090a] hover:bg-[#ecf74f]'
+                }`}
               >
                 {sendingRouterTurn ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -363,19 +402,19 @@ export function LiveCallConsole({
                 {sendingRouterTurn
                   ? 'Routing STT → LLM → TTS...'
                   : recordingTurn
-                    ? 'Stop & Send Pitch Turn'
+                    ? 'Stop & Send Turn'
                     : 'Hold/Click to Speak'}
               </button>
               <button
                 type="button"
                 disabled={finalizing}
                 onClick={handleEndAndGenerateMemo}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#23252a] bg-[#161718] px-3.5 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#eb5757]/60 hover:text-white disabled:opacity-60"
               >
                 {finalizing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <PhoneOff className="h-3.5 w-3.5" />
+                  <PhoneOff className="h-3.5 w-3.5 text-[#eb5757]" />
                 )}
                 End &amp; Generate Memo
               </button>
@@ -385,27 +424,32 @@ export function LiveCallConsole({
               <button
                 type="button"
                 onClick={handleToggleMic}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                disabled={!convRef.current}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-[6px] border px-3 text-[13px] font-[510] transition-colors disabled:opacity-50 ${
                   micMuted
-                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    ? 'border-[#eb5757]/50 bg-[#eb5757]/10 text-[#f69393]'
+                    : 'border-[#23252a] bg-[#161718] text-[#d0d6e0] hover:border-[#383b3f] hover:text-white'
                 }`}
               >
-                {micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                {micMuted ? (
+                  <MicOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
                 {micMuted ? 'Muted' : 'Mic Live'}
               </button>
               <button
                 type="button"
                 disabled={finalizing}
                 onClick={handleEndAndGenerateMemo}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#e4f222] px-3.5 text-[13px] font-[510] text-[#08090a] transition-colors hover:bg-[#ecf74f] disabled:opacity-60"
               >
                 {finalizing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <PhoneOff className="h-3.5 w-3.5" />
                 )}
-                End & Generate Memo
+                End &amp; Generate Memo
               </button>
             </>
           ) : (
@@ -413,182 +457,313 @@ export function LiveCallConsole({
               type="button"
               disabled={finalizing}
               onClick={handleManualSync}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#23252a] bg-[#161718] px-3.5 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white disabled:opacity-60"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${finalizing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${finalizing ? 'animate-spin' : ''}`}
+              />
               Sync Call Status
             </button>
           )}
         </div>
       </div>
 
-      {/* Live pipeline indicator */}
-      <div className="mt-4 grid grid-cols-4 gap-2">
+      {/* 4-Stage Pipeline Bar */}
+      <div className="grid grid-cols-2 border-b border-[#23252a] sm:grid-cols-4">
         {STATUS_STEPS.map((step, idx) => {
           const isDone = idx < activeStepIdx || session.status === 'completed';
-          const isCurrent = idx === activeStepIdx && session.status !== 'completed';
+          const isCurrent =
+            idx === activeStepIdx &&
+            session.status !== 'completed' &&
+            session.status !== 'failed';
+
           return (
             <div
               key={step.key}
-              className={`rounded-lg border px-3 py-2 text-center font-mono text-[11px] transition ${
+              className={`flex items-center justify-between border-b border-[#23252a] px-5 py-2.5 text-[12px] sm:border-b-0 sm:border-r sm:last:border-r-0 ${
                 isCurrent
-                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                  ? 'bg-[#161718] text-white'
                   : isDone
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-zinc-800 bg-zinc-900/40 text-zinc-500'
+                    ? 'bg-[#0f1011] text-[#5cd879]'
+                    : 'bg-[#08090a]/40 text-[#8a8f98]'
               }`}
             >
-              {step.label}
+              <span className="flex items-center gap-2">
+                <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                  {step.code}
+                </span>
+                <span className="font-[510]">{step.label}</span>
+              </span>
+              {isCurrent && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[#02b8cc] animate-live-dot" />
+              )}
+              {isDone && !isCurrent && (
+                <span aria-hidden="true" className="text-[#27a644]">
+                  ✓
+                </span>
+              )}
             </div>
           );
         })}
       </div>
 
-      {session.channel === 'phone_inbound' && session.status === 'prepared' && (
-        <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-100">
-          <div className="flex items-center gap-2 font-semibold">
-            <Phone className="h-4 w-4 text-amber-400" />
-            Ready for Your Call — Dial {hotlinePhoneNumber ?? 'Your Speko Hotline Number'}
-          </div>
-          <p className="mt-1 text-xs text-amber-200/80">
-            Your persona ({persona?.name}) and brief are queued. When you call from{' '}
-            <span className="font-mono">{session.callerPhone || 'your phone'}</span>, Speko&apos;s{' '}
-            <code className="rounded bg-zinc-900 px-1">call.pre_call</code> webhook loads this brief automatically.
-          </p>
-        </div>
-      )}
-
-      {audioBlocked && (
-        <div className="mt-4 flex items-center justify-between rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 py-3">
-          <span className="text-xs text-amber-200">
-            Browser autoplay paused investor audio. Click to unmute playback.
-          </span>
-          <button
-            type="button"
-            onClick={handleUnblockAudio}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950"
-          >
-            <Volume2 className="h-3.5 w-3.5" />
-            Enable Audio
-          </button>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
-          {errorMsg}
-        </div>
-      )}
-
-      {/* Live transcript + mid-call tool activity */}
-      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-400">
-              Live Transcript Feed
-            </span>
-            <span className="font-mono text-[11px] text-zinc-500">
-              {(liveLines.length > 0 ? liveLines : session.transcript).length} turns
+      <div className="space-y-4 p-6">
+        {session.status === 'failed' && (
+          <div className="flex items-center gap-2.5 rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-4 py-3 text-[13px] text-[#f69393]">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[#eb5757]" />
+            <span>
+              This diligence session ended with a failure state. Inspect any
+              captured transcript or traces below, or start a new session.
             </span>
           </div>
-          <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
-            {(liveLines.length > 0 ? liveLines : session.transcript).length === 0 ? (
-              <p className="py-8 text-center text-xs text-zinc-500">
-                Waiting for speech... Speak naturally or type below to pitch.
+        )}
+
+        {session.ideaBrief && (
+          <div className="rounded-[6px] bg-[#161718] px-4 py-2.5 text-[13px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
+            <span className="mr-2 font-[510] text-[#8a8f98]">
+              Queued brief:
+            </span>
+            <span>{session.ideaBrief}</span>
+          </div>
+        )}
+
+        {session.channel === 'phone_inbound' &&
+          session.status === 'prepared' && (
+            <div className="rounded-[6px] bg-[#161718] p-4 shadow-[inset_0_0_0_1px_#383b3f]">
+              <div className="flex items-center gap-2 text-[14px] font-[510] text-white">
+                <Phone className="h-4 w-4 text-[#02b8cc]" />
+                Ready for your call — Dial{' '}
+                <span className="font-mono text-white">
+                  {hotlinePhoneNumber ?? 'your Speko hotline number'}
+                </span>
+              </div>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[#8a8f98]">
+                Your persona ({persona?.name}) and brief are queued. When you
+                call from{' '}
+                <span className="font-mono text-[#d0d6e0]">
+                  {session.callerPhone || 'your phone'}
+                </span>
+                , Speko&apos;s{' '}
+                <code className="rounded-[4px] bg-[#08090a] px-1.5 py-0.5 text-[12px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
+                  call.pre_call
+                </code>{' '}
+                webhook loads this brief automatically.
               </p>
-            ) : (
-              (liveLines.length > 0 ? liveLines : session.transcript).map((line, i) => (
-                <div
-                  key={`${line.source}-${i}`}
-                  className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
-                    line.source === 'user'
-                      ? 'ml-8 bg-zinc-800/80 text-zinc-100 border border-zinc-700/60'
-                      : 'mr-8 bg-amber-500/10 text-amber-100 border border-amber-500/20'
-                  }`}
-                >
-                  <span className="mr-2 font-mono text-[10px] font-semibold uppercase text-zinc-400">
-                    {line.source === 'user' ? 'Founder' : persona?.name ?? 'Investor'}
-                  </span>
-                  {line.text}
+            </div>
+          )}
+
+        {session.channel === 'browser' && !browserCredentials && isLive && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[#161718] px-4 py-3 text-[13px] text-[#d0d6e0] shadow-[inset_0_0_0_1px_#23252a]">
+            <span>
+              Browser WebRTC credentials are bound to the originating tab. Sync
+              status or finalize the memo below.
+            </span>
+            <button
+              type="button"
+              onClick={handleManualSync}
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#23252a] bg-[#0f1011] px-3 py-1.5 text-[12px] font-[510] text-[#d0d6e0] hover:border-[#383b3f] hover:text-white"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Sync
+            </button>
+          </div>
+        )}
+
+        {audioBlocked && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#02b8cc]/40 bg-[#02b8cc]/10 px-4 py-3">
+            <span className="text-[13px] text-[#d0d6e0]">
+              Browser autoplay paused investor audio. Click to enable playback.
+            </span>
+            <button
+              type="button"
+              onClick={handleUnblockAudio}
+              className="inline-flex items-center gap-1.5 rounded-[6px] bg-white px-3 py-1.5 text-[12px] font-[510] text-[#08090a]"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              Enable Audio
+            </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="rounded-[6px] border border-[#eb5757]/40 bg-[#eb5757]/10 px-4 py-2.5 text-[13px] text-[#f69393]">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Main Inspection Panels: Transcript + Mid-Call Tool Events */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="flex flex-col rounded-[6px] bg-[#161718] shadow-[inset_0_0_0_1px_#23252a] lg:col-span-8">
+            <div className="flex items-center justify-between border-b border-[#23252a] px-4 py-2.5">
+              <span className="text-[12px] font-[510] text-[#d0d6e0]">
+                Live Transcript Feed
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                {displayedLines.length}{' '}
+                {displayedLines.length === 1 ? 'turn' : 'turns'}
+              </span>
+            </div>
+
+            <div
+              ref={transcriptScrollRef}
+              className="h-72 space-y-3 overflow-y-auto p-4"
+            >
+              {displayedLines.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center text-center">
+                  <p className="text-[14px] font-[510] text-[#d0d6e0]">
+                    Waiting for speech
+                  </p>
+                  <p className="mt-1 max-w-sm text-[13px] text-[#8a8f98]">
+                    Speak naturally into your microphone, or type a text turn
+                    below to pitch.
+                  </p>
                 </div>
-              ))
+              ) : (
+                displayedLines.map((line, i) => {
+                  const isUser = line.source === 'user';
+                  const isSystem = line.source === 'system';
+
+                  return (
+                    <div
+                      key={`${line.source}-${i}`}
+                      className="border-l border-[#23252a] pl-3.5 py-0.5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded-[4px] px-1.5 py-0.5 text-[11px] font-[510] ${
+                            isUser
+                              ? 'bg-[#23252a] text-[#d0d6e0]'
+                              : isSystem
+                                ? 'border border-[#02b8cc]/40 bg-[#02b8cc]/10 text-[#5ce1f0]'
+                                : 'border border-[#6366f1]/40 bg-[#6366f1]/10 text-[#a5b4fc]'
+                          }`}
+                        >
+                          {isUser
+                            ? 'Founder'
+                            : isSystem
+                              ? 'System'
+                              : persona?.name ?? 'Investor'}
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                          #{String(i + 1).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <p
+                        className={`mt-1.5 text-[13px] leading-relaxed ${
+                          isUser
+                            ? 'text-[#d0d6e0]'
+                            : isSystem
+                              ? 'text-[#8a8f98]'
+                              : 'text-white'
+                        }`}
+                      >
+                        {line.text}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {((session.channel === 'browser' && rtcStatus === 'connected') ||
+              session.channel === 'router_voice') && (
+              <form
+                onSubmit={handleSendChat}
+                className="flex gap-2 border-t border-[#23252a] bg-[#0f1011] p-3"
+              >
+                <input
+                  type="text"
+                  aria-label="Follow-up answer text fallback"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Type a follow-up answer if you prefer text..."
+                  className="flex-1 rounded-[6px] border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-[13px] text-white placeholder:text-[#8a8f98] focus:border-[#d0d6e0] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingRouterTurn}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#23252a] bg-[#161718] px-3.5 py-2 text-[13px] font-[510] text-[#d0d6e0] transition-colors hover:border-[#383b3f] hover:text-white disabled:opacity-60"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send
+                </button>
+              </form>
             )}
           </div>
 
-          {((session.channel === 'browser' && rtcStatus === 'connected') ||
-            session.channel === 'router_voice') && (
-            <form onSubmit={handleSendChat} className="mt-3 flex gap-2">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Type a follow-up answer if you prefer text..."
-                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={sendingRouterTurn}
-                className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-60"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Send
-              </button>
-            </form>
-          )}
-        </div>
-
-        {/* Live Tool Calls */}
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="mb-2 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-zinc-400">
-            <Wrench className="h-3.5 w-3.5 text-amber-400" />
-            Live Research Tools
-          </div>
-          {session.toolEvents.length === 0 ? (
-            <p className="py-6 text-xs text-zinc-500 leading-relaxed">
-              Mid-call tools (<code className="text-zinc-400">research_competitors_and_market</code> &amp;{' '}
-              <code className="text-zinc-400">match_accelerators_and_angels</code>) appear here as the investor runs live diligence.
-            </p>
-          ) : (
-            <div className="space-y-2.5 max-h-64 overflow-y-auto">
-              {session.toolEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs"
-                >
-                  <div className="font-mono text-[11px] font-semibold text-amber-300">
-                    {ev.tool}
-                  </div>
-                  <p className="mt-1 text-[11px] text-zinc-300 leading-relaxed">
-                    {ev.resultSummary}
-                  </p>
-                </div>
-              ))}
+          {/* Live Tool Calls + Router Trace IDs */}
+          <div className="flex flex-col rounded-[6px] bg-[#161718] shadow-[inset_0_0_0_1px_#23252a] lg:col-span-4">
+            <div className="flex items-center justify-between border-b border-[#23252a] px-4 py-2.5">
+              <span className="flex items-center gap-1.5 text-[12px] font-[510] text-[#d0d6e0]">
+                <Wrench className="h-3.5 w-3.5 text-[#02b8cc]" />
+                Live Research Tools
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-[#8a8f98]">
+                {session.toolEvents.length}
+              </span>
             </div>
-          )}
 
-          {session.routerTraces && session.routerTraces.length > 0 && (
-            <div className="mt-4 border-t border-zinc-800 pt-3">
-              <div className="mb-2 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                Router Invoice Trace IDs ({session.routerTraces.length})
-              </div>
-              <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                {session.routerTraces.slice(-4).map((tr) => (
+            <div className="max-h-80 flex-1 space-y-3 overflow-y-auto p-4">
+              {session.toolEvents.length === 0 ? (
+                <p className="text-[13px] leading-relaxed text-[#8a8f98]">
+                  Mid-call tools (
+                  <code className="text-[12px] text-[#d0d6e0]">
+                    research_competitors_and_market
+                  </code>{' '}
+                  &amp;{' '}
+                  <code className="text-[12px] text-[#d0d6e0]">
+                    match_accelerators_and_angels
+                  </code>
+                  ) stream here live as the investor cross-checks your pitch.
+                </p>
+              ) : (
+                session.toolEvents.map((ev) => (
                   <div
-                    key={tr.id}
-                    className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10px] text-zinc-400"
+                    key={ev.id}
+                    className="border-l border-[#02b8cc]/50 pl-3 py-0.5"
                   >
-                    <span className="uppercase text-cyan-400">{tr.operation}</span> ·{' '}
-                    <span className="text-zinc-200">{tr.provider ?? 'auto'}</span>{' '}
-                    <div className="truncate text-zinc-500">
-                      req={tr.requestId ?? 'n/a'} · att={tr.attemptId ?? 'n/a'}
-                    </div>
+                    <span className="inline-block rounded-[4px] border border-[#02b8cc]/40 bg-[#02b8cc]/10 px-1.5 py-0.5 font-mono text-[11px] text-[#5ce1f0]">
+                      {ev.tool}
+                    </span>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-[#d0d6e0]">
+                      {ev.resultSummary}
+                    </p>
                   </div>
-                ))}
-              </div>
+                ))
+              )}
+
+              {session.routerTraces && session.routerTraces.length > 0 && (
+                <div className="border-t border-[#23252a] pt-3">
+                  <div className="mb-2 text-[12px] font-[510] text-[#d0d6e0]">
+                    Router Invoice Trace IDs ({session.routerTraces.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {session.routerTraces.slice(-4).map((tr) => (
+                      <div
+                        key={tr.id}
+                        className="rounded-[6px] bg-[#0f1011] px-2.5 py-2 font-mono text-[11px] text-[#8a8f98] shadow-[inset_0_0_0_1px_#23252a]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="uppercase text-[#5ce1f0]">
+                            {tr.operation}
+                          </span>
+                          <span className="text-[#d0d6e0]">
+                            {tr.provider ?? 'auto'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[10px] text-[#8a8f98]">
+                          req={tr.requestId ?? 'n/a'} · att=
+                          {tr.attemptId ?? 'n/a'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

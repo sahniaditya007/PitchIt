@@ -56,23 +56,41 @@ SERPER_API_KEY=
 
 ---
 
-## 2. Expose Local Webhook URL (for Live Phone Calls & Mid-Call Tools)
+## 2. Expose Local Webhook URL & Startup Order (for Live Phone Calls & Mid-Call Tools)
 
-Speko requires `https://` URLs for mid-call webhook tools and workspace lifecycle webhooks. For local development, start a tunnel pointing to port `3001`:
+Speko requires live `https://` URLs for `call.pre_call`, lifecycle webhooks, and mid-call webhook tools. If you use a Cloudflare Quick Tunnel (`*.trycloudflare.com`), its hostname is **ephemeral**—restarting `cloudflared` generates a new URL and causes the old hostname to fail with `ENOTFOUND` / `PRE_CALL_WEBHOOK_FAILED`.
 
-```bash
-# Option A: ngrok
-ngrok http 3001
+Follow this exact startup order so Speko never dials against a stale tunnel:
 
-# Option B: Cloudflare Quick Tunnel
-cloudflared tunnel --url http://localhost:3001
-```
+1. **Start the backend server first** (listening on port `3001`):
 
-Copy the generated `https://...` URL into `.env`:
+   ```bash
+   npm run dev
+   ```
 
-```env
-PUBLIC_BASE_URL=https://abc123.ngrok-free.app
-```
+2. **Start your tunnel in a second terminal** and keep that window open for the entire test and video recording session:
+
+   ```bash
+   # Cloudflare Quick Tunnel (bind explicitly to 127.0.0.1:3001)
+   cloudflared tunnel --url http://127.0.0.1:3001
+
+   # Or ngrok
+   ngrok http 3001
+   ```
+
+3. **Copy the fresh `https://...` URL into `.env`** (no trailing slash):
+
+   ```env
+   PUBLIC_BASE_URL=https://your-fresh-tunnel.trycloudflare.com
+   ```
+
+4. **Re-run `npm run setup:agent`** so Speko's agent tools and workspace webhook update to the active tunnel URL (and verify `/api/health` is reachable before registering):
+
+   ```bash
+   npm run setup:agent
+   ```
+
+> **Important:** Keep the `cloudflared` terminal running continuously. If `cloudflared` restarts, repeat steps 3–4 before placing another phone call.
 
 ---
 
